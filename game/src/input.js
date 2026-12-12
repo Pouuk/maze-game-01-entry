@@ -1,105 +1,79 @@
-// Keyboard and mouse, read once a frame. Arrow keys and WASD walk; B, L and C use tools;
-// Space or Enter confirms; P pauses; M mutes. A mouse click on a floor cell walks there
-// along the shortest open path, and a click on a wall beside the player, with a bomb in hand,
-// blasts it.
+// Frostvale Maze — keyboard and mouse input.
+// One file, one job: translate keys and clicks into game actions.
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
-export const ACTION_MUTE = 4;
-export const ACTION_BOMB = 8;
-export const ACTION_OIL = 16;
-export const ACTION_COMPASS = 32;
+import { boardGeometry } from './render.js';
 
-const KEY_DIRS = {
-  ArrowUp: { x: 0, y: -1 },
-  KeyW: { x: 0, y: -1 },
-  ArrowDown: { x: 0, y: 1 },
-  KeyS: { x: 0, y: 1 },
-  ArrowLeft: { x: -1, y: 0 },
-  KeyA: { x: -1, y: 0 },
-  ArrowRight: { x: 1, y: 0 },
-  KeyD: { x: 1, y: 0 },
+const DIRS = {
+  ArrowUp: { dx: 0, dy: -1 },
+  ArrowDown: { dx: 0, dy: 1 },
+  ArrowLeft: { dx: -1, dy: 0 },
+  ArrowRight: { dx: 1, dy: 0 },
+  KeyW: { dx: 0, dy: -1 },
+  KeyS: { dx: 0, dy: 1 },
+  KeyA: { dx: -1, dy: 0 },
+  KeyD: { dx: 1, dy: 0 },
 };
 
-export function createInput(canvas) {
-  const held = new Set();
-  const pressed = new Set();
-  let queuedDir = null;
-  let click = null;
-
-  function onKeyDown(event) {
-    if (event.repeat) return;
-    held.add(event.code);
-    pressed.add(event.code);
-    const dir = KEY_DIRS[event.code];
+export function attachInput(canvas, hooks) {
+  window.addEventListener('keydown', (event) => {
+    const phase = hooks.getPhase();
+    if (event.code === 'Enter') {
+      hooks.pressEnter();
+      event.preventDefault();
+      return;
+    }
+    if (event.code === 'KeyM') {
+      hooks.toggleMute();
+      return;
+    }
+    if (event.code === 'KeyP' || event.code === 'Escape') {
+      if (phase === 'playing' || phase === 'paused') hooks.pressPause();
+      return;
+    }
+    if (event.code === 'KeyR') {
+      if (phase === 'failed') hooks.pressRetry();
+      return;
+    }
+    if (phase !== 'playing') return;
+    const dir = DIRS[event.code];
     if (dir) {
-      queuedDir = dir;
+      hooks.setHeldDir(dir);
+      hooks.clearWalk();
       event.preventDefault();
+      return;
     }
-    if (event.code === 'Space' || event.code === 'ArrowUp' || event.code === 'ArrowDown') {
-      event.preventDefault();
+    if (event.code === 'KeyB') {
+      hooks.pressTool('pickaxe');
+      return;
     }
-  }
+    if (event.code === 'KeyL') {
+      hooks.pressTool('prism');
+      return;
+    }
+    if (event.code === 'KeyC') {
+      hooks.pressTool('compass');
+    }
+  });
 
-  function onKeyUp(event) {
-    held.delete(event.code);
-  }
+  window.addEventListener('keyup', (event) => {
+    const dir = DIRS[event.code];
+    if (!dir) return;
+    const held = hooks.getHeldDir();
+    if (held && held.dx === dir.dx && held.dy === dir.dy) hooks.clearHeldDir();
+  });
 
-  function onMouseDown(event) {
+  canvas.addEventListener('mousedown', (event) => {
+    if (hooks.getPhase() !== 'playing') return;
+    const world = hooks.getWorld();
     const rect = canvas.getBoundingClientRect();
-    click = {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
-      scaleX: canvas.width / rect.width,
-      scaleY: canvas.height / rect.height,
-    };
-  }
-
-  function onBlur() {
-    held.clear();
-  }
-
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-  window.addEventListener('blur', onBlur);
-  canvas.addEventListener('mousedown', onMouseDown);
-
-  return {
-    /** The walk direction pressed this frame, or null. Held keys keep walking. */
-    direction() {
-      if (queuedDir !== null) {
-        const dir = queuedDir;
-        queuedDir = null;
-        return dir;
-      }
-      for (const code of Object.keys(KEY_DIRS)) {
-        if (held.has(code)) return KEY_DIRS[code];
-      }
-      return null;
-    },
-    /** One-shot actions pressed since the last call (confirm, pause, mute, tools). */
-    takeActions() {
-      let actions = 0;
-      if (pressed.has('Space') || pressed.has('Enter')) actions |= ACTION_CONFIRM;
-      if (pressed.has('KeyP') || pressed.has('Escape')) actions |= ACTION_PAUSE;
-      if (pressed.has('KeyM')) actions |= ACTION_MUTE;
-      if (pressed.has('KeyB')) actions |= ACTION_BOMB;
-      if (pressed.has('KeyL')) actions |= ACTION_OIL;
-      if (pressed.has('KeyC')) actions |= ACTION_COMPASS;
-      pressed.clear();
-      return actions;
-    },
-    /** The mouse click since the last call, in canvas pixels, or null. */
-    takeClick() {
-      const found = click;
-      click = null;
-      return found === null ? null : { x: found.x * found.scaleX, y: found.y * found.scaleY };
-    },
-    destroy() {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-      canvas.removeEventListener('mousedown', onMouseDown);
-    },
-  };
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const mx = (event.clientX - rect.left) * scaleX;
+    const my = (event.clientY - rect.top) * scaleY;
+    const { cell, ox, oy } = boardGeometry(world);
+    const tx = Math.floor((mx - ox) / cell);
+    const ty = Math.floor((my - oy) / cell);
+    if (tx < 0 || ty < 0 || tx >= world.layout.size || ty >= world.layout.size) return;
+    hooks.clickTile(tx, ty);
+  });
 }

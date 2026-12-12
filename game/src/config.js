@@ -1,73 +1,67 @@
-// Every tuning number and colour in one place. The playfield is a fixed 1280x800 logical
-// area; the renderer scales it to the window, so no rule below depends on screen size.
+// Frostvale Maze — level table, palette and tuning constants.
+// One file, one job: every number the game balances on lives here.
 
-export const FIELD = { width: 1280, height: 800 };
-
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
-export const STEP = 1 / 60;
-
-/** Seconds one grid step of smooth movement takes. */
-export const MOVE_SECONDS = 0.13;
-
-/** Hearts the lantern keeper starts each run with. */
-export const HEARTS = 3;
-
-/** One level's shape: maze size (odd), seconds on the clock, and what hides inside it. */
 export const LEVELS = [
-  { size: 11, seconds: 150, traps: 2, doors: 0, bombs: 1, oils: 1, compasses: 0, embers: 8 },
-  { size: 15, seconds: 180, traps: 4, doors: 1, bombs: 2, oils: 1, compasses: 1, embers: 10 },
-  { size: 19, seconds: 210, traps: 6, doors: 2, bombs: 2, oils: 2, compasses: 1, embers: 12 },
-  { size: 23, seconds: 240, traps: 8, doors: 3, bombs: 3, oils: 2, compasses: 1, embers: 14 },
-  { size: 27, seconds: 300, traps: 10, doors: 4, bombs: 3, oils: 3, compasses: 2, embers: 16 },
+  { size: 11, time: 150, traps: 2, doors: 0, portals: 1, shards: 4 },
+  { size: 15, time: 180, traps: 4, doors: 1, portals: 1, shards: 5 },
+  { size: 19, time: 210, traps: 6, doors: 2, portals: 2, shards: 6 },
+  { size: 23, time: 240, traps: 8, doors: 3, portals: 2, shards: 7 },
+  { size: 27, time: 300, traps: 10, doors: 4, portals: 3, shards: 8 },
 ];
 
-/** What a wrong turn costs, in seconds and in hearts. */
-export const COST = {
-  trapHearts: 1,
-  trapSeconds: 5,
-  deadEndSeconds: 3,
-  emberSeconds: 3,
-  emberScore: 50,
-  heartBonus: 100,
-};
+export const STEP_MS = 130; // eased slide per step, in milliseconds
+export const VIEW_RADIUS = 5; // fog-of-war light radius, in cells
+export const PRISM_RADIUS = 7; // light radius while a prism burns
+export const PRISM_SECONDS = 20; // how long a prism burns
+export const COMPASS_SECONDS = 12; // how long the compass needle points
+export const DEAD_END_PENALTY_SECONDS = 3; // first visit to a dead end
+export const TRAP_TIME_SECONDS = 5; // seconds a spike trap steals
+export const SHARD_SCORE = 50; // points per crystal shard
+export const SHARD_TIME_SECONDS = 3; // seconds a shard refunds
+export const CLEAR_TIME_MULTIPLIER = 10; // time-left bonus per second
+export const CLEAR_HEART_BONUS = 100; // bonus per heart left on clear
+export const START_HEARTS = 3;
 
-/** How far the lantern reaches, in cells; oil widens it for a while. */
-export const LIGHT = { radius: 5, oilRadius: 7, oilSeconds: 20, compassSeconds: 12 };
-
+// Frost palette: cold navy and ice blue everywhere, one warm gold exit
+// so the way out is findable at a glance on every screen.
 export const PALETTE = {
-  backdrop: '#0d1320',
-  panel: '#131c2e',
-  panelEdge: '#26334d',
-  floor: '#1d2839',
-  floorSeen: '#1c2942',
-  floorDark: '#0a0e17',
-  wall: '#3d5a80',
-  wallTop: '#5b7fa6',
-  wallEdge: '#22344f',
-  text: '#eef1f5',
-  muted: '#8b93a3',
-  gold: '#f2c94c',
-  ember: '#ffb454',
-  player: '#ffd97a',
-  playerRing: '#f2c94c',
-  exit: '#34d399',
-  exitGlow: '#6ee7b7',
-  trap: '#e5534b',
-  door: '#9b7ede',
-  key: '#7dd3fc',
-  bomb: '#f97316',
-  compass: '#a5b4fc',
-  heart: '#f87171',
-  heartEmpty: '#3a4356',
-  deadEnd: '#7c6aa8',
-  pathHint: '#f2c94c',
+  page: '#050b14',
+  panel: '#0a1628',
+  panelEdge: '#1e3a5f',
+  hudText: '#e0f2fe',
+  hudDim: '#7dd3fc',
+  floorLit: '#1d4e6e',
+  floorSeen: '#12324a',
+  floorDark: '#050b14',
+  wall: '#7dd3fc',
+  wallTop: '#e0f2fe',
+  wallSide: '#38bdf8',
+  wallDark: '#155e75',
+  grid: '#0e2a44',
+  player: '#fb923c',
+  playerEdge: '#fff7ed',
+  exit: '#facc15',
+  exitCore: '#fef9c3',
+  trap: '#ef4444',
+  trapDark: '#7f1d1d',
+  door: '#a78bfa',
+  doorEdge: '#ede9fe',
+  key: '#fbbf24',
+  shard: '#67e8f9',
+  portal: ['#22d3ee', '#e879f9', '#4ade80'],
+  pickaxe: '#cbd5e1',
+  compass: '#4ade80',
+  prism: '#22d3ee',
+  wisp: '#c4b5fd',
+  floaterGood: '#4ade80',
+  floaterBad: '#f87171',
+  title: '#e0f2fe',
+  accent: '#facc15',
 };
 
-export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
-/** The maze cell size is picked at draw time so the whole maze fits the board. */
-export const BOARD = { x: 24, y: 76, size: 700 };
-export const PANEL = { x: 748, y: 76, width: 508, height: 700 };
-
-/** Where the best score is kept between visits (this browser only). */
-export const BEST_KEY = 'lumen-labyrinth.best';
+export const TOOL_INFO = {
+  pickaxe: { name: 'Pickaxe', key: 'B', color: PALETTE.pickaxe },
+  key: { name: 'Crystal Key', key: 'K', color: PALETTE.key },
+  prism: { name: 'Prism', key: 'L', color: PALETTE.prism },
+  compass: { name: 'Compass', key: 'C', color: PALETTE.compass },
+};

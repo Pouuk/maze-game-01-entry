@@ -39,25 +39,34 @@ const MIME: Record<string, string> = {
 
 createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://localhost');
-  const decoded = decodeURIComponent(url.pathname);
-  const safe = normalize(join(root, decoded)).replace(/\\/g, '/');
-  const rootSlash = root.replace(/\\/g, '/');
-  if (safe !== rootSlash && !safe.startsWith(`${rootSlash}/`)) {
-    response.writeHead(403);
-    response.end('forbidden');
-    return;
-  }
-  let path = safe;
+  let pathname: string;
   try {
-    if (statSync(path).isDirectory()) path = join(path, 'index.html');
+    pathname = decodeURIComponent(url.pathname);
   } catch {
-    response.writeHead(404);
-    response.end('not found');
+    response.writeHead(400).end('bad request');
     return;
   }
-  const type = MIME[extname(path).toLowerCase()] ?? 'application/octet-stream';
-  response.writeHead(200, { 'content-type': type });
-  createReadStream(path).pipe(response);
-}).listen(port, () => {
-  console.log(`Serving game/ at http://localhost:${port}`);
+  if (pathname.endsWith('/')) pathname += 'index.html';
+  const file = resolve(join(root, normalize(pathname)));
+  if (file !== root && !file.startsWith(root + sep)) {
+    response.writeHead(403).end('forbidden');
+    return;
+  }
+  let size: number;
+  try {
+    const stats = statSync(file);
+    if (!stats.isFile()) throw new Error('not a file');
+    size = stats.size;
+  } catch {
+    response.writeHead(404).end('not found');
+    return;
+  }
+  response.writeHead(200, {
+    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
+    'content-length': size,
+    'cache-control': 'no-store',
+  });
+  createReadStream(file).pipe(response);
+}).listen(port, '127.0.0.1', () => {
+  console.log(`game/ is on http://localhost:${port}`);
 });

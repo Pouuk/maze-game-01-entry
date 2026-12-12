@@ -1,196 +1,144 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s
-// steps (several in a slow frame, none in a fast one), and the renderer paints what is
-// there. The game moves between title, play, paused, level-clear, win and game-over
-// screens.
-//
-// ?seed=N fixes the maze. ?shot=start|play|tools|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a
-// screenshot.
+// Frostvale Maze — bootstrap and game loop.
+// One file, one job: own the phase machine (title, playing, paused,
+// clear, failed, won) and drive one frame after another.
 
-import { STEP } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld } from './world.js';
-import {
-  ACTION_BOMB,
-  ACTION_COMPASS,
-  ACTION_CONFIRM,
-  ACTION_MUTE,
-  ACTION_OIL,
-  ACTION_PAUSE,
-  createInput,
-} from './input.js';
-import { createAudio } from './audio.js';
-import { cellAt, createRenderer } from './render.js';
-import { stageShot } from './shots.js';
-
-const MAX_FRAME = 0.25;
+import { LEVELS } from './config.js';
+import { createWorld, queueWalk, stepWorld, tryStep } from './world.js';
+import { useCompass, usePickaxe, usePrism } from './tools.js';
+import { VIEW_H, VIEW_W, drawGame } from './render.js';
+import { attachInput } from './input.js';
+import { isMuted, playSound, setMuted } from './audio.js';
+import { buildShot } from './shots.js';
 
 const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const shotName = params.get('shot');
+const seedParam = Number(params.get('seed') || '7');
 
 const canvas = document.getElementById('game');
-canvas.width = 1280;
-canvas.height = 800;
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
-const audio = createAudio();
+canvas.width = VIEW_W;
+canvas.height = VIEW_H;
+const ctx = canvas.getContext('2d');
 
-let best = 0;
+const app = {
+  world: null,
+  phase: 'title',
+  time: 0,
+  seedBase: (Date.now() % 90000) + 11,
+  scoreAtLevelStart: 0,
+};
 
-function announce(message) {
-  status.textContent = message;
+function startLevel(index, carryScore, carryHearts) {
+  const seed = app.seedBase + index * 101;
+  app.world = createWorld(index, LEVELS[index], seed, true);
+  app.world.score = carryScore;
+  app.world.player.hearts = carryHearts;
+  app.scoreAtLevelStart = carryScore;
+  app.phase = 'playing';
 }
 
-function playEvents(events) {
-  for (const event of events) {
-    if (event === 'step') audio.step();
-    else if (event === 'bump') audio.bump();
-    else if (event === 'pickup') audio.pickup();
-    else if (event === 'key') audio.keyPickup();
-    else if (event === 'trap') audio.trap();
-    else if (event === 'door') audio.door();
-    else if (event === 'blast') audio.blast();
-    else if (event === 'oil') audio.oil();
-    else if (event === 'compass') audio.compass();
-    else if (event === 'deadend') audio.deadEnd();
-    else if (event === 'levelwin') audio.levelWin();
-    else if (event === 'gamewin') audio.gameWin();
-    else if (event === 'gameover') audio.gameOver();
-    else if (event === 'start') audio.startPad();
+function beginGame() {
+  app.seedBase = (Date.now() % 90000) + 11;
+  startLevel(0, 0, 3);
+}
+
+function nextAfterClear() {
+  const world = app.world;
+  const nextIndex = world.levelIndex + 1;
+  if (nextIndex >= LEVELS.length) {
+    app.phase = 'won';
+    return;
   }
+  const hearts = Math.min(5, world.player.hearts + 1);
+  startLevel(nextIndex, world.score, hearts);
 }
 
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
+function drainEvents() {
+  for (const name of app.world.events) playSound(name);
+  app.world.events.length = 0;
 }
 
-function runGame() {
-  const input = createInput(canvas);
-  let screen = 'title';
-  let accumulator = 0;
+const hooks = {
+  getPhase: () => app.phase,
+  getWorld: () => app.world,
+  getHeldDir: () => app.world.heldDir,
+  setHeldDir: (dir) => {
+    app.world.heldDir = dir;
+  },
+  clearHeldDir: () => {
+    app.world.heldDir = null;
+  },
+  clearWalk: () => {
+    app.world.walkPath = [];
+  },
+  clickTile: (tx, ty) => {
+    const world = app.world;
+    const player = world.player;
+    const dx = tx - player.x;
+    const dy = ty - player.y;
+    if (Math.abs(dx) + Math.abs(dy) === 1 && world.layout.grid[ty][tx] === 1) {
+      usePickaxe(world, tx, ty);
+      return;
+    }
+    queueWalk(world, tx, ty);
+  },
+  pressEnter: () => {
+    if (app.phase === 'title') {
+      beginGame();
+    } else if (app.phase === 'clear') {
+      nextAfterClear();
+    } else if (app.phase === 'won') {
+      beginGame();
+    }
+  },
+  pressPause: () => {
+    if (app.phase === 'playing') app.phase = 'paused';
+    else if (app.phase === 'paused') app.phase = 'playing';
+  },
+  pressRetry: () => {
+    startLevel(app.world.levelIndex, app.scoreAtLevelStart, 3);
+  },
+  pressTool: (tool) => {
+    if (app.phase !== 'playing') return;
+    const world = app.world;
+    if (tool === 'pickaxe') {
+      const target = {
+        x: world.player.x + world.player.facing.dx,
+        y: world.player.y + world.player.facing.dy,
+      };
+      usePickaxe(world, target.x, target.y);
+    } else if (tool === 'prism') {
+      usePrism(world);
+    } else if (tool === 'compass') {
+      useCompass(world);
+    }
+  },
+  toggleMute: () => setMuted(!isMuted()),
+};
+
+if (shotName) {
+  // Screenshot mode: one fixed frame, no loop, no sound.
+  const scene = buildShot(shotName, seedParam);
+  app.world = scene.world;
+  app.phase = scene.phase;
+  drawGame(ctx, { world: scene.world, phase: scene.phase, time: 0 });
+  document.title = `Frostvale Maze — shot ${shotName}`;
+} else {
+  app.world = createWorld(0, LEVELS[0], app.seedBase, true);
+  app.phase = 'title';
+  attachInput(canvas, hooks);
   let last = performance.now();
-
-  function startGame() {
-    world.startRun();
-    screen = 'play';
-    announce('Playing. Three hearts. Find the green exit.');
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_MUTE) {
-      const muted = audio.toggleMute();
-      announce(muted ? 'Muted.' : 'Sound on.');
-    }
-    if (actions & ACTION_CONFIRM) {
-      if (screen === 'title' || screen === 'over' || screen === 'win') startGame();
-      else if (screen === 'level') {
-        world.nextLevel();
-        screen = 'play';
-        announce('Next maze. It is bigger and darker.');
-      } else if (screen === 'paused') {
-        screen = 'play';
-        announce('Playing.');
-      }
-      return;
-    }
-    if (actions & ACTION_PAUSE) {
-      if (screen === 'play') {
-        screen = 'paused';
-        announce('Paused.');
-      } else if (screen === 'paused') {
-        screen = 'play';
-        announce('Playing.');
-      }
-      return;
-    }
-    if (screen !== 'play') return;
-    if (actions & ACTION_BOMB) {
-      if (world.useBomb()) playEvents(world.takeEvents());
-    }
-    if (actions & ACTION_OIL) {
-      if (world.useOil()) playEvents(world.takeEvents());
-    }
-    if (actions & ACTION_COMPASS) {
-      if (world.useCompass()) playEvents(world.takeEvents());
-    }
-  }
-
-  function handleClick() {
-    const click = input.takeClick();
-    if (click === null) return;
-    const state = world.state;
-    if (screen === 'title' || screen === 'over' || screen === 'win') {
-      startGame();
-      return;
-    }
-    if (screen === 'level') {
-      world.nextLevel();
-      screen = 'play';
-      return;
-    }
-    if (screen !== 'play') return;
-    const cell = cellAt(state, click.x, click.y);
-    if (cell === null) return;
-    const player = state.player;
-    const adjacentWall =
-      Math.abs(cell.x - player.x) + Math.abs(cell.y - player.y) === 1 &&
-      state.maze.at(cell.x, cell.y) === 0;
-    if (adjacentWall && player.inventory.bomb > 0) {
-      if (world.useBomb(cell)) playEvents(world.takeEvents());
-      return;
-    }
-    if (world.walkTo(cell)) audio.click();
-  }
-
   function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min(100, now - last);
     last = now;
-    handleActions();
-    handleClick();
-    if (screen === 'play') {
-      while (accumulator >= STEP) {
-        world.step(STEP, input);
-        playEvents(world.takeEvents());
-        accumulator -= STEP;
-        if (world.state.screen !== 'play') {
-          screen = world.state.screen;
-          break;
-        }
-      }
-    } else {
-      accumulator = 0;
+    app.time += dt;
+    if (app.phase === 'playing') {
+      stepWorld(app.world, dt);
+      if (app.world.status === 'clear') app.phase = 'clear';
+      else if (app.world.status === 'failed') app.phase = 'failed';
     }
-    if (world.state.screen !== screen && (screen === 'play' || screen === 'paused')) {
-      screen = world.state.screen;
-    }
-    renderer.draw(world.state, screen, best);
-    const total = world.state.runScore + world.state.score;
-    if (total > best) best = total;
+    drainEvents();
+    drawGame(ctx, { world: app.world, phase: app.phase, time: app.time });
+    requestAnimationFrame(frame);
   }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === 'play') {
-      screen = 'paused';
-      announce('Paused.');
-    }
-  });
-
-  announce('Lumen Labyrinth. Press Enter or click to light your lantern.');
   requestAnimationFrame(frame);
 }
-
-if (shot) runShot(shot);
-else runGame();

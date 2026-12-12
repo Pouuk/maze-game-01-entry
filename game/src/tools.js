@@ -1,54 +1,91 @@
-// The tools: what each one does, what it costs, and how the player carries it. Tools are
-// the run's route-changers — a bomb opens a wall the maze never offered, a key opens a door,
-// oil widens the lantern, and a compass points at the exit for a while.
+// Frostvale Maze — tools: pickaxe, crystal key, prism, compass.
+// One file, one job: what each tool does to the world when it is used.
 
-export const TOOL_DEFS = {
-  bomb: {
-    name: 'Bomb',
-    key: 'B',
-    blurb: 'Blast one wall beside you',
-    color: '#f97316',
-    max: 9,
-  },
-  key: {
-    name: 'Key',
-    key: 'auto',
-    blurb: 'Opens one locked door',
-    color: '#7dd3fc',
-    max: 9,
-  },
-  oil: {
-    name: 'Lantern oil',
-    key: 'L',
-    blurb: 'Wider light for 20s',
-    color: '#f2c94c',
-    max: 9,
-  },
-  compass: {
-    name: 'Compass',
-    key: 'C',
-    blurb: 'Points at the exit for 12s',
-    color: '#a5b4fc',
-    max: 9,
-  },
-};
+import { COMPASS_SECONDS, PRISM_SECONDS } from './config.js';
+import { cellKey, edgeKey } from './maze.js';
 
-/** A fresh, empty inventory. */
-export function createInventory() {
-  return { bomb: 0, key: 0, oil: 0, compass: 0 };
+export function doorOnEdge(world, x1, y1, x2, y2) {
+  const key = edgeKey(x1, y1, x2, y2);
+  for (const door of world.layout.doors) {
+    if (edgeKey(door.x1, door.y1, door.x2, door.y2) === key) return door;
+  }
+  return null;
 }
 
-/** Add one `kind` to the inventory (capped); returns true when it fit. */
-export function giveTool(inventory, kind) {
-  const def = TOOL_DEFS[kind];
-  if (!def || inventory[kind] >= def.max) return false;
-  inventory[kind] += 1;
+export function openDoor(world, door) {
+  if (world.player.inv.keys <= 0) {
+    world.events.push('deny');
+    world.floaters.push({
+      x: world.player.x,
+      y: world.player.y,
+      text: 'Locked — find a crystal key',
+      color: '#f87171',
+      t: 0,
+    });
+    return false;
+  }
+  world.player.inv.keys -= 1;
+  door.open = true;
+  world.stats.doorsOpened += 1;
+  world.events.push('door');
+  world.floaters.push({
+    x: door.x1,
+    y: door.y1,
+    text: 'Door unlocked',
+    color: '#4ade80',
+    t: 0,
+  });
   return true;
 }
 
-/** Spend one `kind` from the inventory; returns true when one was there. */
-export function spendTool(inventory, kind) {
-  if (!inventory[kind] || inventory[kind] <= 0) return false;
-  inventory[kind] -= 1;
+// Blast the wall the player faces (or the named adjacent cell) into floor.
+export function usePickaxe(world, tx, ty) {
+  const player = world.player;
+  if (player.inv.pickaxe <= 0) {
+    world.events.push('deny');
+    world.floaters.push({ x: player.x, y: player.y, text: 'No pickaxe left', color: '#f87171', t: 0 });
+    return false;
+  }
+  const dx = tx - player.x;
+  const dy = ty - player.y;
+  if (Math.abs(dx) + Math.abs(dy) !== 1) return false;
+  if (tx < 0 || ty < 0 || tx >= world.layout.size || ty >= world.layout.size) return false;
+  if (world.layout.grid[ty][tx] !== 1) return false;
+  if (tx === 0 || ty === 0 || tx === world.layout.size - 1 || ty === world.layout.size - 1) return false;
+  world.layout.grid[ty][tx] = 0;
+  player.inv.pickaxe -= 1;
+  world.explored.add(cellKey(tx, ty));
+  world.events.push('blast');
+  world.floaters.push({ x: tx, y: ty, text: 'Wall shattered!', color: '#67e8f9', t: 0 });
+  return true;
+}
+
+// A prism burns bright and widens the light for a while.
+export function usePrism(world) {
+  const player = world.player;
+  if (player.inv.prisms <= 0) {
+    world.events.push('deny');
+    world.floaters.push({ x: player.x, y: player.y, text: 'No prism left', color: '#f87171', t: 0 });
+    return false;
+  }
+  player.inv.prisms -= 1;
+  world.prismUntil = world.now + PRISM_SECONDS * 1000;
+  world.events.push('prism');
+  world.floaters.push({ x: player.x, y: player.y, text: 'Light widens!', color: '#22d3ee', t: 0 });
+  return true;
+}
+
+// A compass needle points at the exit for a while.
+export function useCompass(world) {
+  const player = world.player;
+  if (player.inv.compasses <= 0) {
+    world.events.push('deny');
+    world.floaters.push({ x: player.x, y: player.y, text: 'No compass left', color: '#f87171', t: 0 });
+    return false;
+  }
+  player.inv.compasses -= 1;
+  world.compassUntil = world.now + COMPASS_SECONDS * 1000;
+  world.events.push('compass');
+  world.floaters.push({ x: player.x, y: player.y, text: 'Needle points to the exit', color: '#4ade80', t: 0 });
   return true;
 }

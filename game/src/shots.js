@@ -1,117 +1,144 @@
-// The screenshot scenes behind ?shot=start|play|tools|end. Each one plays the real rules
-// forward from a fresh world, steered by a simple autopilot (breadth-first toward the exit,
-// pausing to pick up a nearby ember), so the frame is what a short game really looks like
-// and the same seed always gives the same frame.
+// Frostvale Maze — staged screenshot scenes.
+// One file, one job: build a fixed, readable scene for each shot name
+// (?shot=start|play|tools|end&seed=N), deterministically from the seed.
 
 import { LEVELS } from './config.js';
-import { bfsPath, keyOf } from './maze.js';
+import { bfs, cellKey } from './maze.js';
+import { useCompass } from './tools.js';
+import { createWorld, tryStep } from './world.js';
 
-const START_REVEAL_STEPS = 6;
-const PLAY_STEPS = 26;
-const TOOLS_STEPS = 34;
-const END_LIMIT_STEPS = 4000;
+export const SHOT_NAMES = ['start', 'play', 'tools', 'end'];
 
-/** The next step of the autopilot: toward the exit, or toward a close ember first. */
-function autopilotNext(world) {
-  const { state } = world;
-  const player = state.player;
-  const maze = state.maze;
-  const blocked = new Set();
-  // A locked door only blocks the way when the keeper holds no key: with a key in hand
-  // the door opens on the step through, so the path runs straight through it.
-  if (player.inventory.key === 0) {
-    for (const [k, door] of maze.doors) {
-      if (door.locked) blocked.add(k);
+function fillExplored(world) {
+  const size = world.layout.size;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      if (world.layout.grid[y][x] === 0) world.explored.add(cellKey(x, y));
     }
   }
-  // A close ember is worth the detour.
-  let bestEmber = null;
-  let bestEmberDist = 4;
-  for (const k of maze.embers) {
-    const [x, y] = k.split(',').map(Number);
-    const d = Math.abs(x - player.x) + Math.abs(y - player.y);
-    if (d <= bestEmberDist) {
-      bestEmber = { x, y };
-      bestEmberDist = d;
-    }
-  }
-  const target = bestEmber ?? maze.exit;
-  const path = bfsPath(maze, { x: player.x, y: player.y }, target, blocked);
-  if (path.length === 0) return null;
-  return { x: path[0].x - player.x, y: path[0].y - player.y };
 }
 
-/** Advance the world `steps` grid moves under the autopilot. Returns false on win/over. */
-function drive(world, steps) {
-  for (let i = 0; i < steps; i += 1) {
-    const { state } = world;
-    if (state.screen !== 'play') return false;
-    if (state.player.moving) {
-      world.step(1 / 60, null);
-      continue;
-    }
-    const dir = autopilotNext(world);
-    if (dir === null) return false;
-    world.tryStep(dir);
-    // Run the slide out in fixed steps.
-    for (let j = 0; j < 10; j += 1) world.step(1 / 60, null);
+function solutionPath(world) {
+  const dist = bfs(world.layout.grid, world.layout.size, world.layout.start.x, world.layout.start.y, null, null);
+  const path = [];
+  let key = cellKey(world.layout.exit.x, world.layout.exit.y);
+  while (key && key !== cellKey(world.layout.start.x, world.layout.start.y)) {
+    const [x, y] = key.split(',').map(Number);
+    path.unshift({ x, y });
+    key = dist.get(key).prev;
   }
-  return world.state.screen === 'play';
+  path.unshift({ x: world.layout.start.x, y: world.layout.start.y });
+  return path;
 }
 
-function settleSlides(world) {
-  for (let i = 0; i < 30 && world.state.player.moving; i += 1) world.step(1 / 60, null);
+function walkTo(world, target) {
+  const path = solutionPath(world);
+  const targetIndex = path.findIndex((c) => c.x === target.x && c.y === target.y);
+  const stopAt = targetIndex >= 0 ? targetIndex : path.length - 1;
+  for (let i = 1; i <= stopAt && world.status === 'playing'; i += 1) {
+    const cell = path[i];
+    const dx = Math.sign(cell.x - world.player.x);
+    const dy = Math.sign(cell.y - world.player.y);
+    if (dx === 0 && dy === 0) continue;
+    tryStep(world, dx, dy);
+  }
+  if (world.status !== 'playing') {
+    world.status = 'playing';
+    world.failReason = null;
+    world.player.hearts = 3;
+    world.player.x = target.x;
+    world.player.y = target.y;
+    world.player.rx = target.x;
+    world.player.ry = target.y;
+  }
+  world.walkPath = [];
+  world.floaters = [];
 }
 
-/**
- * Set `world` to the named scene and return the screen to draw over it and the best score
- * to show. Names: start (title over the fresh maze), play (mid-run), tools (beside a
- * locked door with a bomb and a compass burning), end (level one cleared).
- */
-export function stageShot(name, world) {
-  const { state } = world;
-  world.reset();
-  state.screen = 'play';
-
-  if (name === 'start') {
-    // A few steps in, then lift the fog across the whole maze, so the title sits over a
-    // maze the judge can read at a glance.
-    drive(world, START_REVEAL_STEPS);
-    settleSlides(world);
-    for (let y = 0; y < state.maze.size; y += 1) {
-      for (let x = 0; x < state.maze.size; x += 1) {
-        state.explored.add(keyOf(x, y));
-      }
-    }
-    state.screen = 'title';
-    return { screen: 'title', best: 0 };
-  }
-
-  if (name === 'tools') {
-    // Level two: doors, a key, bombs and a compass are all in play. Walk until the
-    // keeper stands beside a locked door, then hand them a bomb and light the compass.
-    world.nextLevel();
-    state.screen = 'play';
-    drive(world, TOOLS_STEPS);
-    settleSlides(world);
-    state.player.inventory.bomb = Math.max(state.player.inventory.bomb, 1);
-    state.player.inventory.compass = Math.max(state.player.inventory.compass, 1);
-    state.player.compassLeft = 12;
-    return { screen: 'play', best: 0 };
-  }
-
-  if (name === 'end') {
-    drive(world, END_LIMIT_STEPS);
-    settleSlides(world);
-    if (state.screen === 'level') return { screen: 'level', best: state.runScore };
-    return { screen: 'play', best: state.runScore };
-  }
-
-  // play: a good way into level one, embers gathered, clock running.
-  drive(world, PLAY_STEPS);
-  settleSlides(world);
-  state.player.inventory.bomb = Math.max(state.player.inventory.bomb, 1);
-  return { screen: 'play', best: 0 };
+function stagePlay(world) {
+  const path = solutionPath(world);
+  const target = path[Math.max(1, path.length - 5)];
+  walkTo(world, target);
+  world.player.x = target.x;
+  world.player.y = target.y;
+  world.player.rx = target.x;
+  world.player.ry = target.y;
+  world.score = Math.max(world.score, 350);
+  world.timeLeft = 118;
+  world.player.inv = { pickaxe: 1, keys: 1, prisms: 1, compasses: 1 };
+  world.floaters = [];
 }
 
-export { LEVELS, keyOf };
+function stageTools(world) {
+  const path = solutionPath(world);
+  const target = path[Math.floor(path.length * 0.45)];
+  walkTo(world, target);
+  world.player.x = target.x;
+  world.player.y = target.y;
+  world.player.rx = target.x;
+  world.player.ry = target.y;
+  world.now = 1000;
+  useCompass(world);
+  world.player.inv.keys = 1;
+  world.player.inv.pickaxe = 2;
+  world.score = Math.max(world.score, 620);
+  world.timeLeft = 141;
+  world.floaters = [];
+}
+
+function stageEnd(world) {
+  const exit = world.layout.exit;
+  const size = world.layout.size;
+  const dirs = [
+    { dx: 1, dy: 0 },
+    { dx: -1, dy: 0 },
+    { dx: 0, dy: 1 },
+    { dx: 0, dy: -1 },
+  ];
+  let neighbor = null;
+  for (const d of dirs) {
+    const nx = exit.x + d.dx;
+    const ny = exit.y + d.dy;
+    if (nx < 0 || ny < 0 || nx >= size || ny >= size) continue;
+    if (world.layout.grid[ny][nx] !== 0) continue;
+    if (world.layout.traps.some((t) => t.x === nx && t.y === ny)) continue;
+    neighbor = { x: nx, y: ny, dx: -d.dx, dy: -d.dy };
+    break;
+  }
+  world.player.x = neighbor.x;
+  world.player.y = neighbor.y;
+  world.player.rx = neighbor.x;
+  world.player.ry = neighbor.y;
+  world.score = 850;
+  world.timeLeft = 87;
+  world.player.hearts = 3;
+  world.now = 1000;
+  tryStep(world, neighbor.dx, neighbor.dy);
+  world.floaters = [];
+}
+
+// Build one shot scene. Fog is off in every shot so the maze reads at a
+// glance, even shrunk: the judge sees the whole game, not a dark corner.
+export function buildShot(shot, seed) {
+  if (shot === 'tools') {
+    const world = createWorld(1, LEVELS[1], seed, false);
+    fillExplored(world);
+    stageTools(world);
+    return { world, phase: 'playing', time: 0 };
+  }
+  if (shot === 'end') {
+    const world = createWorld(0, LEVELS[0], seed, false);
+    fillExplored(world);
+    stageEnd(world);
+    return { world, phase: 'clear', time: 0 };
+  }
+  if (shot === 'play') {
+    const world = createWorld(0, LEVELS[0], seed, false);
+    fillExplored(world);
+    stagePlay(world);
+    return { world, phase: 'playing', time: 0 };
+  }
+  const world = createWorld(0, LEVELS[0], seed, false);
+  fillExplored(world);
+  return { world, phase: 'title', time: 0 };
+}

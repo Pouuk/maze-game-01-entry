@@ -1,34 +1,77 @@
-# Lumen Labyrinth — build notes
+# Frostvale Maze — v2 notes
 
-Entry for the make.fun bounty **"Make the best maze game"** (`best-maze-game-20261212-1200`, $100, 50 places, 1st $20). Built 12 Dec 2026 by the Muse builder session; Bos reviews screenshots + this summary before any submit. **Do NOT submit without Bos's YES.**
+Entry for make.fun "Make the best maze game" (best-maze-game-20261212-1200, $100).
+Repo: Pouuk/maze-game-01-entry. v1 "Lumen Labyrinth" scored rank 3785/9797 in
+Round 1 — the lantern/ember theme drowned in a crowd of lookalikes, so v2 is a
+full rebuild with a different identity, not a reskin.
 
-## The game
+## Identity
 
-A lantern-lit maze in plain static files (`game/`, no build step, no network). Five levels: 11×11/150s, 15×15/180s, 19×19/210s, 23×23/240s, 27×27/300s, with traps 2→10 and locked doors 0→4. Fog of war (lantern radius 5, oil widens to 7 for 20s), minimap that fills as you explore, timer + score + hearts in the HUD.
+Ice-crystal theme, deliberately unlike the lantern crowd. Palette: deep navy
+(#050b14 / #0a1626), ice blue corridors, gold exit portal, cyan portals and
+shards, red spike traps, violet dead-end wisps. The palette is the same on the
+title, play, pause, level-clear and game-over screens, the HUD and the minimap.
 
-Tools: **bomb** (blast an adjacent wall), **key** (opens a locked door), **lantern oil** (wider light), **compass** (arrow points at the exit for 12s). A wrong turn costs: spike trap −1 heart −5s, first visit to a dead end −3s (violet wisp warns you first). Embers +50/+3s. Level-clear bonus: time left ×10 + hearts ×100, +1 heart into the next level.
+## Game
 
-Controls: WASD/arrows to walk, click a lit tile to walk there, click an adjacent wall with a bomb to blast it, B bomb / L oil / C compass, P/Esc pause, M mute. WebAudio synth only — no sound files, no storage, no cookies, no service worker, no `eval`/`new Function`.
+- 5 levels, 11x11 up to 27x27, timers 150s up to 300s, traps 2 up to 10,
+  doors 0 up to 4, portal pairs 1 up to 3, crystal shards throughout.
+- New mechanic vs v1: portal pads. Stepping on a pad teleports you to its
+  twin across the maze. Portals change routes outright — a shortcut one way,
+  a one-way-looking wall the other.
+- Tools: pickaxe (blasts one wall), crystal key (opens a locked door,
+  collected in the maze), prism (light radius 5 to 7 for 20s), compass
+  (gold arrow to the exit for 12s). Fog of war in play; fog is OFF in shot
+  mode so the screenshots read at a glance.
+- Wrong turns cost: spike trap -1 heart and -5s, first visit to a dead end
+  -3s (a violet wisp warns you first). Shards refund +50 score and +3s.
+- HUD: level, timer, score, hearts (max 5, start 3). Minimap shows the
+  explored maze, player and exit. Sounds are synthesized WebAudio, no assets.
 
-## Features vs the judge's criteria (in their order)
+## Two real bugs found by the headless autopilot, both fixed
 
-1. **Complete maze game, visible in screenshots** — title over the full first maze (fog lifted for the cover), mid-run with EXIT in sight, level-2 tools scene, level-clear screen. Exit is a pulsing green portal; the minimap shows the explored maze.
-2. **Fun & depth** — levels grow for a stated reason (bigger, darker, more traps/doors); tools change the route (bomb cuts a new corridor, key opens the only way through, oil/compass change what you can see); wrong turns cost hearts and seconds.
-3. **Feel & polish** — 0.13s eased slide per step, bump/step/trap/door/blast sounds, floaters for every pickup and penalty, dead-end wisp warning, satisfying level-clear breakdown.
-4. **Look & originality** — dark slate + amber/gold lantern palette throughout, walls with top highlight, explored corridors dim, lit corridors bright; consistent in board, minimap and HUD.
-5. **Structure** — 11 source files, one clear job each (see README.md), clear names.
+1. A portal pad can land on a chokepoint corridor. The generator checked
+   reachability treating pads as normal floor, but in real play you teleport
+   off a pad and never walk through it — whole regions (exit, keys) could
+   become unreachable. Fix: after placing portals, `levelIsWinnable` checks
+   reachability in the real portal model (teleport edges + key/door
+   simulation) and drops portal pairs until the exit and every key are
+   reachable. With zero portals the check always passes, so it terminates.
+2. The portal-model BFS itself had a flaw: a pad first reached by walking
+   was never expanded as a landed pad, so regions past it looked
+   unreachable from some starting cells but not others. Fix: track
+   "landed on" separately from "seen". The same flaw made the test's path
+   reconstruction loop forever (prev pointers cycling between a pad pair);
+   fixed by keeping transit pads out of the standable-position map and only
+   treating a pad as transit when the current cell is its twin.
 
-## Local verification (12 Dec 2026, ~12:17 WIB)
+## Tests
+
+Headless autopilot (`/tmp/test-frostvale.mjs`, not in the repo): 40/40 levels
+won across 8 seeds x 5 levels, 0 traps hit on the winning routes. Pickaxe,
+prism and compass checks pass; door/key checks pass on 3 seeds.
+
+## Screenshots
+
+4 shots, 1280x800 PNG, each under 256 KiB, rendered from this code via
+headless Chromium + `node serve.ts`, seed 7: 1-start (title), 2-play (full
+maze, mid-run), 3-tools (level 2, compass + door + portals), 4-end (level
+clear). Detail pass before reporting: START/EXIT labels got a dark outline
+and were moved clear of the player token and the portal ring; HUD numbers,
+minimap, palette and all UI text checked at full size and at 320px wide.
+
+## Verification
 
 - `node --check` passes on all 11 game sources.
-- **Full-run logic test** (`/tmp/test-maze.mjs`, headless autopilot through the real world code): **all 8 seeds (1, 2, 3, 5, 7, 11, 42, 99) WON all 5 levels**; bomb test and door test pass. The test caught three real bugs, all fixed in the game: (a) traps could block the only route to the exit — maze.js now only places a trap if the exit and every key stay reachable with all traps avoided; (b) click-to-walk and pathfinding treated a locked door as blocked even while holding a key — now a held key opens the path; (c) score double-count on the level-clear screen — level score is banked once.
-- **Screenshots** taken locally with headless Chromium against `node serve.ts` (localhost:8080), `?shot=…&seed=7`, 1280×800 PNG, each ≤256 KiB: `1-start.png` (135 KB), `2-play.png` (117 KB), `3-tools.png` (96 KB), `4-end.png` (93 KB). All four are real renders of this game's own code.
-- **Hand-in build**: `MAKEFUN_OUTPUT_DIR=out node main.ts` ran twice, exit 0 both times, **byte-identical output** (`diff -r` clean). Dossier `makefun/dossier/v1`, 654,925 bytes (cap 1.5 MiB), 12 game files / 62,550 bytes (cap 993 files / 48 MiB), 4 screenshots, no network references (only relative `./src/main.js`), no `eval`/`new Function`.
-- **GitHub**: public repo `Pouuk/maze-game-01-entry` (created 12 Dec 2026, after the competition opened 12:00 UTC), commit history starts with the entry; `.makefun/owner.json` names the linked burner SOL wallet `4dP7boKVTCfewr19YZn3Yx9aBcymZsVXRnUdvNQbhnMR`; README carries the three live make.fun badges; repo About set to the bounty page with topic `makefun`.
+- `MAKEFUN_OUTPUT_DIR=out node main.ts` twice: byte-identical output,
+  dossier 825,917 bytes (limit 1.5 MiB).
+- No network: no fetch/XHR/WebSocket, no eval/new Function; only localhost
+  references are the local dev server in comments/console output.
+- Static files only, no cookies, no service worker. LICENSE MIT.
 
-## What's still missing / to do at submit time
+## Status
 
-- **Bos's review + YES** (screenshots + this summary) — nothing submitted yet.
-- Submit via the kit CLI with the stored @pouu124 API key: `node cli/makefun.mjs submit --competition best-maze-game-20261212-1200 --repo-url https://github.com/Pouuk/maze-game-01-entry --commit <sha> --title "Lumen Labyrinth" --bundle transcripts.tar.gz` — the transcripts bundle comes from this building session (parent's step, not this build).
-- Round 1 closes **13 Dec 2026 01:00 WIB**; final close 13 Dec 19:00 WIB.
-- Known minor notes: the play screenshot's unexplored top corner stays dark by design (fog of war); the minimap carries the map there. `main.ts`'s dossier-refusal block mirrors the starter kit's (kit boilerplate, not game code). The `out/` build directory is git-ignored; regenerate with `node main.ts`.
+Built and committed; NOT submitted yet. Bos reviews the screenshots and this
+summary first, then submit is a separate step (transcript bundle of this
+build session + signer re-pin). Round 2 cutoff 13 Dec 07:00 WIB, Round 3
+13:00, final 19:00.

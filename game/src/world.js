@@ -1,321 +1,256 @@
-// The run itself: levels, the clock, hearts, score, traps, tools and the price of a wrong
-// turn. One world step advances the timer, the slide and the click-to-walk queue, and reports
-// what happened as event names the boot code turns into sound and words.
+// Frostvale Maze — the level in motion: timer, movement, pickups,
+// traps, doors, portals, dead ends and win/lose.
+// One file, one job: the rules of a run, with no drawing and no sound.
 
-import { COST, HEARTS, LEVELS, LIGHT, STEP } from './config.js';
-import { createMaze, bfsPath, isDeadEnd, keyOf, WALL, FLOOR } from './maze.js';
-import { advanceMove, beginMove, createPlayer, lightRadius } from './player.js';
-import { giveTool, spendTool } from './tools.js';
+import {
+  CLEAR_HEART_BONUS,
+  CLEAR_TIME_MULTIPLIER,
+  DEAD_END_PENALTY_SECONDS,
+  PRISM_RADIUS,
+  SHARD_SCORE,
+  SHARD_TIME_SECONDS,
+  STEP_MS,
+  TRAP_TIME_SECONDS,
+  VIEW_RADIUS,
+} from './config.js';
+import { bfs, cellKey, edgeKey, generateLevel, isDeadEnd } from './maze.js';
+import { createPlayer, hurtPlayer } from './player.js';
+import { doorOnEdge, openDoor } from './tools.js';
 
-export const EVENT_HIT = 1;
-export const EVENT_OVER = 2;
-export const EVENT_WIN = 4;
-export const EVENT_LEVEL = 8;
-
-export function createWorld(random) {
-  const state = {
-    screen: 'title',
-    levelIndex: 0,
-    maze: null,
-    player: null,
-    timeLeft: 0,
+// The level table is passed in by main.js / shots.js so this module stays
+// importable from a bare Node test without pulling in the browser code.
+export function createWorld(levelIndex, def, seed, fog = true) {
+  const layout = generateLevel(def, seed);
+  const world = {
+    levelIndex,
+    def,
+    layout,
+    player: createPlayer(layout.start.x, layout.start.y),
+    timeLeft: def.time,
     score: 0,
-    runScore: 0,
-    explored: new Set(),
-    paidDeadEnds: new Set(),
+    status: 'playing',
+    failReason: null,
+    now: 0,
+    explored: new Set([cellKey(layout.start.x, layout.start.y)]),
+    visitedDeadEnds: new Set(),
+    triggeredTraps: new Set(),
+    prismUntil: 0,
+    compassUntil: 0,
+    portalCooldownUntil: 0,
+    walkPath: [],
+    heldDir: null,
+    moveAcc: 0,
     floaters: [],
-    message: '',
-    messageT: 0,
-    walkQueue: [],
-    overReason: '',
-    levelBonus: null,
-    pendingHearts: HEARTS,
-    stats: { steps: 0, embers: 0, trapsHit: 0, bombsUsed: 0, deadEnds: 0 },
     events: [],
+    stats: { steps: 0, trapsHit: 0, doorsOpened: 0, portalsUsed: 0, shardsGot: 0 },
+    clearBonus: null,
+    fog,
   };
+  markVisible(world);
+  return world;
+}
 
-  function revealAround() {
-    const radius = lightRadius(state.player, LIGHT.radius, LIGHT.oilRadius);
-    for (let dy = -radius; dy <= radius; dy += 1) {
-      for (let dx = -radius; dx <= radius; dx += 1) {
-        if (Math.abs(dx) + Math.abs(dy) > radius) continue;
-        const x = state.player.x + dx;
-        const y = state.player.y + dy;
-        if (x < 0 || y < 0 || x >= state.maze.size || y >= state.maze.size) continue;
-        state.explored.add(keyOf(x, y));
-      }
+export function viewRadius(world) {
+  return world.now < world.prismUntil ? PRISM_RADIUS : VIEW_RADIUS;
+}
+
+export function isVisible(world, x, y) {
+  if (!world.fog) return true;
+  const dx = x - world.player.x;
+  const dy = y - world.player.y;
+  return dx * dx + dy * dy <= viewRadius(world) * viewRadius(world) + 0.5;
+}
+
+export function markVisible(world) {
+  const r = viewRadius(world);
+  const size = world.layout.size;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const dx = x - world.player.x;
+      const dy = y - world.player.y;
+      if (dx * dx + dy * dy <= r * r + 0.5) world.explored.add(cellKey(x, y));
     }
   }
+}
 
-  function floater(text, x, y, color) {
-    state.floaters.push({ text, x, y, color: color ?? '#eef1f5', life: 1.4 });
+function closedDoorEdges(world) {
+  const edges = new Set();
+  for (const door of world.layout.doors) {
+    if (!door.open) edges.add(edgeKey(door.x1, door.y1, door.x2, door.y2));
   }
+  return edges;
+}
 
-  function say(text, seconds) {
-    state.message = text;
-    state.messageT = seconds ?? 2.2;
+// One cell step, orthogonally only. Returns true when the player moved.
+export function tryStep(world, dx, dy) {
+  if (world.status !== 'playing') return false;
+  if (Math.abs(dx) + Math.abs(dy) !== 1) return false;
+  const player = world.player;
+  const nx = player.x + dx;
+  const ny = player.y + dy;
+  const size = world.layout.size;
+  if (nx < 0 || nx >= size || ny < 0 || ny >= size) {
+    world.events.push('bump');
+    return false;
   }
-
-  function startLevel(index, hearts) {
-    const level = LEVELS[index];
-    state.levelIndex = index;
-    state.maze = createMaze(random, level);
-    state.player = createPlayer(state.maze.start);
-    state.player.hearts = hearts ?? HEARTS;
-    state.levelBonus = null;
-    state.timeLeft = level.seconds;
-    state.score = 0;
-    state.explored = new Set();
-    state.paidDeadEnds = new Set();
-    state.floaters = [];
-    state.walkQueue = [];
-    state.screen = 'play';
-    revealAround();
+  if (world.layout.grid[ny][nx] === 1) {
+    world.events.push('bump');
+    return false;
   }
-
-  function reset() {
-    state.runScore = 0;
-    state.stats = { steps: 0, embers: 0, trapsHit: 0, bombsUsed: 0, deadEnds: 0 };
-    startLevel(0);
-    state.screen = 'title';
+  const door = doorOnEdge(world, player.x, player.y, nx, ny);
+  if (door && !door.open) {
+    if (!openDoor(world, door)) return false;
   }
+  player.x = nx;
+  player.y = ny;
+  player.facing = { dx, dy };
+  world.stats.steps += 1;
+  world.events.push('step');
+  markVisible(world);
+  afterArrive(world, nx, ny);
+  return true;
+}
 
-  function startRun() {
-    reset();
-    state.screen = 'play';
-    state.events.push('start');
-  }
+function afterArrive(world, x, y) {
+  const player = world.player;
+  const key = cellKey(x, y);
 
-  /** What stands in the cell ahead: wall, a locked door, or open floor. */
-  function cellAhead(dir) {
-    const x = state.player.x + dir.x;
-    const y = state.player.y + dir.y;
-    if (state.maze.at(x, y) !== FLOOR) return { kind: 'wall', x, y };
-    const door = state.maze.doors.get(keyOf(x, y));
-    if (door && door.locked) return { kind: 'door', x, y, door };
-    return { kind: 'floor', x, y };
-  }
-
-  function arriveAt(cell) {
-    const k = keyOf(cell.x, cell.y);
-    revealAround();
-    state.stats.steps += 1;
-    if (state.maze.traps.has(k) && state.player.invulnerable <= 0) {
-      state.player.hearts -= COST.trapHearts;
-      state.timeLeft = Math.max(0, state.timeLeft - COST.trapSeconds);
-      state.player.invulnerable = 1.5;
-      state.stats.trapsHit += 1;
-      state.maze.traps.delete(k);
-      floater(`Trap! −${COST.trapHearts} heart, −${COST.trapSeconds}s`, cell.x, cell.y, '#e5534b');
-      state.events.push('trap');
-      if (state.player.hearts <= 0) return endRun('The spikes took your last heart.');
-    }
-    if (state.maze.embers.has(k)) {
-      state.maze.embers.delete(k);
-      state.score += COST.emberScore;
-      state.timeLeft += COST.emberSeconds;
-      state.stats.embers += 1;
-      floater(`+${COST.emberScore} ember, +${COST.emberSeconds}s`, cell.x, cell.y, '#ffb454');
-      state.events.push('pickup');
-    }
-    const pickup = state.maze.pickups.get(k);
-    if (pickup) {
-      state.maze.pickups.delete(k);
-      if (giveTool(state.player.inventory, pickup)) {
-        floater(pickup === 'bomb' ? 'Bomb +1' : pickup === 'oil' ? 'Lantern oil +1' : 'Compass +1', cell.x, cell.y, '#7dd3fc');
-        state.events.push(pickup === 'key' ? 'key' : 'pickup');
-      }
-    }
-    if (state.maze.keys.has(k)) {
-      state.maze.keys.delete(k);
-      giveTool(state.player.inventory, 'key');
-      floater('Key +1', cell.x, cell.y, '#7dd3fc');
-      state.events.push('key');
-    }
-    if (isDeadEnd(state.maze, cell.x, cell.y) && !state.paidDeadEnds.has(k)) {
-      state.paidDeadEnds.add(k);
-      state.timeLeft = Math.max(0, state.timeLeft - COST.deadEndSeconds);
-      state.stats.deadEnds += 1;
-      floater(`Dead end −${COST.deadEndSeconds}s`, cell.x, cell.y, '#7c6aa8');
-      state.events.push('deadend');
-      say('A dead end. The dark takes its due.', 2.2);
-    }
-    if (cell.x === state.maze.exit.x && cell.y === state.maze.exit.y) {
-      completeLevel();
-    }
-    return null;
-  }
-
-  function completeLevel() {
-    const timeBonus = Math.floor(state.timeLeft) * 10;
-    const heartBonus = state.player.hearts * COST.heartBonus;
-    const gained = state.score + timeBonus + heartBonus;
-    state.runScore += gained;
-    state.score = 0;
-    state.floaters = [];
-    state.events.push(state.levelIndex === LEVELS.length - 1 ? 'gamewin' : 'levelwin');
-    if (state.levelIndex === LEVELS.length - 1) {
-      state.screen = 'win';
+  const trap = world.layout.traps.find((t) => t.x === x && t.y === y);
+  if (trap && !world.triggeredTraps.has(key)) {
+    world.triggeredTraps.add(key);
+    world.stats.trapsHit += 1;
+    hurtPlayer(player);
+    world.timeLeft = Math.max(0, world.timeLeft - TRAP_TIME_SECONDS);
+    world.events.push('trap');
+    world.floaters.push({ x, y, text: `Spikes! -1 heart -${TRAP_TIME_SECONDS}s`, color: '#f87171', t: 0 });
+    if (player.hearts <= 0) {
+      world.status = 'failed';
+      world.failReason = 'hearts';
+      world.events.push('fail');
       return;
     }
-    state.screen = 'level';
-    state.levelBonus = { time: timeBonus, hearts: heartBonus, gained };
-    state.pendingHearts = Math.min(HEARTS, state.player.hearts + 1);
   }
 
-  function nextLevel() {
-    startLevel(state.levelIndex + 1, state.pendingHearts);
+  const keyIndex = world.layout.keys.findIndex((k) => k.x === x && k.y === y);
+  if (keyIndex >= 0) {
+    world.layout.keys.splice(keyIndex, 1);
+    player.inv.keys += 1;
+    world.events.push('key');
+    world.floaters.push({ x, y, text: 'Crystal key!', color: '#fbbf24', t: 0 });
   }
 
-  function endRun(reason) {
-    state.screen = 'over';
-    state.overReason = reason;
-    state.events.push('gameover');
+  const shardIndex = world.layout.shards.findIndex((s) => s.x === x && s.y === y);
+  if (shardIndex >= 0) {
+    world.layout.shards.splice(shardIndex, 1);
+    world.stats.shardsGot += 1;
+    world.score += SHARD_SCORE;
+    world.timeLeft += SHARD_TIME_SECONDS;
+    world.events.push('shard');
+    world.floaters.push({ x, y, text: `+${SHARD_SCORE}  +${SHARD_TIME_SECONDS}s`, color: '#4ade80', t: 0 });
   }
 
-  function tryStep(dir) {
-    if (state.player.moving || state.screen !== 'play') return false;
-    const ahead = cellAhead(dir);
-    if (ahead.kind === 'wall') {
-      state.events.push('bump');
-      return false;
+  const pad = world.layout.portals.find((p) => p.x === x && p.y === y);
+  if (pad && world.now >= world.portalCooldownUntil) {
+    const twin = world.layout.portals.find((p) => p.pair === pad.pair && (p.x !== pad.x || p.y !== pad.y));
+    if (twin) {
+      player.x = twin.x;
+      player.y = twin.y;
+      player.rx = twin.x;
+      player.ry = twin.y;
+      world.walkPath = [];
+      world.portalCooldownUntil = world.now + 500;
+      world.stats.portalsUsed += 1;
+      world.events.push('portal');
+      world.floaters.push({ x: twin.x, y: twin.y, text: 'Portal!', color: '#22d3ee', t: 0 });
+      markVisible(world);
     }
-    if (ahead.kind === 'door') {
-      if (spendTool(state.player.inventory, 'key')) {
-        ahead.door.locked = false;
-        floater('Door unlocked', ahead.x, ahead.y, '#9b7ede');
-        state.events.push('door');
-      } else {
-        say('Locked. A key hides somewhere in the dark.', 2.2);
-        state.events.push('bump');
+  }
+
+  if (world.layout.exit.x === player.x && world.layout.exit.y === player.y) {
+    clearLevel(world);
+    return;
+  }
+
+  if (isDeadEnd(world.layout.grid, world.layout.size, player.x, player.y)) {
+    const dkey = cellKey(player.x, player.y);
+    if (!world.visitedDeadEnds.has(dkey)) {
+      world.visitedDeadEnds.add(dkey);
+      world.timeLeft = Math.max(0, world.timeLeft - DEAD_END_PENALTY_SECONDS);
+      world.events.push('deadend');
+      world.floaters.push({
+        x: player.x,
+        y: player.y,
+        text: `Dead end -${DEAD_END_PENALTY_SECONDS}s`,
+        color: '#c4b5fd',
+        t: 0,
+      });
+    }
+  }
+}
+
+function clearLevel(world) {
+  const timeBonus = Math.ceil(world.timeLeft) * CLEAR_TIME_MULTIPLIER;
+  const heartBonus = world.player.hearts * CLEAR_HEART_BONUS;
+  world.clearBonus = { timeBonus, heartBonus, total: world.score + timeBonus + heartBonus };
+  world.score = world.clearBonus.total;
+  world.status = 'clear';
+  world.events.push('clear');
+}
+
+// Queue a click-to-walk path. Returns true when a path was found.
+export function queueWalk(world, tx, ty) {
+  if (world.status !== 'playing') return false;
+  if (tx < 0 || ty < 0 || tx >= world.layout.size || ty >= world.layout.size) return false;
+  if (world.layout.grid[ty][tx] === 1) return false;
+  const blockedEdges = world.player.inv.keys > 0 ? new Set() : closedDoorEdges(world);
+  const dist = bfs(world.layout.grid, world.layout.size, world.player.x, world.player.y, blockedEdges, null);
+  const targetKey = cellKey(tx, ty);
+  if (!dist.has(targetKey)) return false;
+  const path = [];
+  let key = targetKey;
+  while (key && key !== cellKey(world.player.x, world.player.y)) {
+    const [x, y] = key.split(',').map(Number);
+    path.unshift({ x, y });
+    key = dist.get(key).prev;
+  }
+  world.walkPath = path;
+  world.heldDir = null;
+  return path.length > 0;
+}
+
+export function stepWorld(world, dtMs) {
+  if (world.status !== 'playing') return;
+  world.now += dtMs;
+  world.timeLeft -= dtMs / 1000;
+  if (world.timeLeft <= 0) {
+    world.timeLeft = 0;
+    world.status = 'failed';
+    world.failReason = 'time';
+    world.events.push('fail');
+    return;
+  }
+  world.moveAcc += dtMs;
+  while (world.moveAcc >= STEP_MS) {
+    world.moveAcc -= STEP_MS;
+    if (world.walkPath.length > 0) {
+      const next = world.walkPath[0];
+      const dx = Math.sign(next.x - world.player.x);
+      const dy = Math.sign(next.y - world.player.y);
+      world.walkPath.shift();
+      if (!tryStep(world, dx, dy)) world.walkPath = [];
+      if (world.status !== 'playing') break;
+    } else if (world.heldDir) {
+      if (!tryStep(world, world.heldDir.dx, world.heldDir.dy)) {
+        // Held into a wall: stop pushing, keep the key held for retry.
       }
-      return false;
+      if (world.status !== 'playing') break;
     }
-    beginMove(state.player, { x: ahead.x, y: ahead.y });
-    state.events.push('step');
-    return true;
   }
-
-  /** Blast the wall in the facing direction, or a named adjacent wall cell. */
-  function useBomb(target) {
-    const player = state.player;
-    let cell = target;
-    if (!cell) {
-      cell = { x: player.x + player.facing.x, y: player.y + player.facing.y };
-    }
-    const adjacent = Math.abs(cell.x - player.x) + Math.abs(cell.y - player.y) === 1;
-    if (!adjacent || state.maze.at(cell.x, cell.y) !== WALL) {
-      say('No wall there to blast.', 1.6);
-      return false;
-    }
-    if (!spendTool(player.inventory, 'bomb')) {
-      say('No bombs left. Find one in the maze.', 1.8);
-      return false;
-    }
-    state.maze.set(cell.x, cell.y, FLOOR);
-    state.stats.bombsUsed += 1;
-    state.explored.add(keyOf(cell.x, cell.y));
-    floater('Wall blasted!', cell.x, cell.y, '#f97316');
-    state.events.push('blast');
-    return true;
-  }
-
-  function useOil() {
-    if (!spendTool(state.player.inventory, 'oil')) {
-      say('No lantern oil left.', 1.6);
-      return false;
-    }
-    state.player.oilLeft = LIGHT.oilSeconds;
-    state.events.push('oil');
-    say('The lantern burns bright and wide.', 2);
-    revealAround();
-    return true;
-  }
-
-  function useCompass() {
-    if (!spendTool(state.player.inventory, 'compass')) {
-      say('No compass left.', 1.6);
-      return false;
-    }
-    state.player.compassLeft = LIGHT.compassSeconds;
-    state.events.push('compass');
-    say('The needle swings toward the exit.', 2);
-    return true;
-  }
-
-  /** Walk toward `cell` along the shortest open path (mouse click). A locked door only
-   *  blocks the way when the player holds no key: with a key in hand the door opens on
-   *  the step through, so the path runs straight through it. */
-  function walkTo(cell) {
-    if (state.screen !== 'play' || state.maze.at(cell.x, cell.y) !== FLOOR) return false;
-    const blocked = new Set();
-    if (state.player.inventory.key === 0) {
-      for (const [k, door] of state.maze.doors) {
-        if (door.locked) blocked.add(k);
-      }
-    }
-    const path = bfsPath(state.maze, { x: state.player.x, y: state.player.y }, cell, blocked);
-    if (path.length === 0) return false;
-    state.walkQueue = path;
-    return true;
-  }
-
-  function step(dt, input) {
-    if (state.screen === 'play') {
-      state.timeLeft -= dt;
-      if (state.timeLeft <= 0) {
-        state.timeLeft = 0;
-        endRun('The lantern guttered out — out of time.');
-        return EVENT_OVER;
-      }
-      if (state.player.oilLeft > 0) state.player.oilLeft -= dt;
-      if (state.player.compassLeft > 0) state.player.compassLeft -= dt;
-      if (state.player.invulnerable > 0) state.player.invulnerable -= dt;
-      if (state.messageT > 0) state.messageT -= dt;
-      for (const floater of state.floaters) floater.life -= dt;
-      state.floaters = state.floaters.filter((item) => item.life > 0);
-
-      if (!state.player.moving && state.walkQueue.length > 0) {
-        const next = state.walkQueue[0];
-        const dir = { x: next.x - state.player.x, y: next.y - state.player.y };
-        if (tryStep(dir)) state.walkQueue.shift();
-        else state.walkQueue = [];
-      }
-      if (!state.player.moving && input) {
-        const dir = input.direction();
-        if (dir) {
-          state.walkQueue = [];
-          tryStep(dir);
-        }
-      }
-      const wasMoving = state.player.moving;
-      advanceMove(state.player, dt);
-      if (wasMoving && !state.player.moving) arriveAt({ x: state.player.x, y: state.player.y });
-      revealAround();
-    }
-    if (state.screen === 'over') return EVENT_OVER;
-    if (state.screen === 'win') return EVENT_WIN;
-    if (state.screen === 'level') return EVENT_LEVEL;
-    return 0;
-  }
-
-  reset();
-
-  return {
-    state,
-    reset,
-    startRun,
-    nextLevel,
-    tryStep,
-    useBomb,
-    useOil,
-    useCompass,
-    walkTo,
-    step,
-    takeEvents() {
-      const found = state.events;
-      state.events = [];
-      return found;
-    },
-  };
+  // Ease the drawn position toward the grid cell.
+  const player = world.player;
+  const ease = Math.min(1, dtMs / 50);
+  player.rx += (player.x - player.rx) * ease;
+  player.ry += (player.y - player.ry) * ease;
+  for (const floater of world.floaters) floater.t += dtMs;
+  world.floaters = world.floaters.filter((f) => f.t < 1400);
 }

@@ -1,504 +1,563 @@
-// Everything the eye sees: the lantern-lit maze, the fog that lifts as you explore, the
-// minimap that fills in, the HUD, and the title, pause, level, win and game-over screens.
-// The canvas is a fixed 1280x800 logical area, scaled to the window.
+// Frostvale Maze — all drawing: board, fog, HUD, minimap, overlays.
+// One file, one job: turn a world state into one readable 1280x800 frame.
 
-import { BOARD, FIELD, FONT, LEVELS, LIGHT, PALETTE, PANEL } from './config.js';
-import { FLOOR, isDeadEnd, keyOf } from './maze.js';
-import { lightRadius } from './player.js';
-import { TOOL_DEFS } from './tools.js';
+import { PALETTE, TOOL_INFO } from './config.js';
+import { cellKey, isDeadEnd } from './maze.js';
+import { isVisible } from './world.js';
 
-export const SCREEN_TITLE = 'title';
-export const SCREEN_PLAY = 'play';
-export const SCREEN_PAUSED = 'paused';
-export const SCREEN_LEVEL = 'level';
-export const SCREEN_WIN = 'win';
-export const SCREEN_OVER = 'over';
+export const VIEW_W = 1280;
+export const VIEW_H = 800;
+const HUD_H = 56;
+const PANEL_X = 1040;
+const PANEL_W = 224;
+const BOARD_LEFT = 16;
+const BOARD_RIGHT = 1024;
+const BOARD_TOP = 72;
+const BOARD_BOTTOM = 784;
 
-/** The maze cell under canvas pixel (x, y), or null when it is not on the board. */
-export function cellAt(state, x, y) {
-  const size = state.maze.size;
-  const cell = BOARD.size / size;
-  const cx = Math.floor((x - BOARD.x) / cell);
-  const cy = Math.floor((y - BOARD.y) / cell);
-  if (cx < 0 || cy < 0 || cx >= size || cy >= size) return null;
-  return { x: cx, y: cy };
-}
-
-/** The pixel rect of a maze cell, in canvas coordinates. */
-function cellRect(state, x, y) {
-  const size = state.maze.size;
-  const cell = BOARD.size / size;
-  return { x: BOARD.x + x * cell, y: BOARD.y + y * cell, w: cell, h: cell };
-}
-
-function formatTime(seconds) {
+export function formatTime(seconds) {
   const total = Math.max(0, Math.ceil(seconds));
-  const minutes = Math.floor(total / 60);
-  const rest = total % 60;
-  return `${minutes}:${String(rest).padStart(2, '0')}`;
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function drawHeart(ctx, x, y, size, filled) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(size / 16, size / 16);
+export function boardGeometry(world) {
+  const size = world.layout.size;
+  const cell = Math.floor(Math.min((BOARD_RIGHT - BOARD_LEFT) / size, (BOARD_BOTTOM - BOARD_TOP) / size));
+  const boardW = cell * size;
+  const boardH = cell * size;
+  const ox = BOARD_LEFT + Math.floor((BOARD_RIGHT - BOARD_LEFT - boardW) / 2);
+  const oy = BOARD_TOP + Math.floor((BOARD_BOTTOM - BOARD_TOP - boardH) / 2);
+  return { cell, ox, oy };
+}
+
+function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
-  ctx.moveTo(8, 14);
-  ctx.bezierCurveTo(0, 8, 0, 2, 4, 2);
-  ctx.bezierCurveTo(6, 2, 8, 4, 8, 5);
-  ctx.bezierCurveTo(8, 4, 10, 2, 12, 2);
-  ctx.bezierCurveTo(16, 2, 16, 8, 8, 14);
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
-  ctx.fillStyle = filled ? PALETTE.heart : PALETTE.heartEmpty;
+}
+
+function drawHeart(ctx, cx, cy, s, color) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(s / 16, s / 16);
+  ctx.beginPath();
+  ctx.moveTo(0, 5);
+  ctx.bezierCurveTo(-8, -3, -4, -9, 0, -4);
+  ctx.bezierCurveTo(4, -9, 8, -3, 0, 5);
+  ctx.closePath();
+  ctx.fillStyle = color;
   ctx.fill();
   ctx.restore();
 }
 
-function drawStar(ctx, x, y, radius, color) {
+function drawKeyGlyph(ctx, cx, cy, s, color) {
   ctx.save();
-  ctx.translate(x, y);
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = Math.max(2, s / 8);
+  ctx.beginPath();
+  ctx.arc(cx - s / 4, cy, s / 4, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + s / 2, cy);
+  ctx.moveTo(cx + s / 3, cy);
+  ctx.lineTo(cx + s / 3, cy + s / 4);
+  ctx.moveTo(cx + s / 2, cy);
+  ctx.lineTo(cx + s / 2, cy + s / 4);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDiamond(ctx, cx, cy, s, color) {
+  ctx.save();
   ctx.fillStyle = color;
   ctx.beginPath();
-  for (let i = 0; i < 8; i += 1) {
-    const angle = (i * Math.PI) / 4;
-    const r = i % 2 === 0 ? radius : radius * 0.45;
-    const px = Math.cos(angle) * r;
-    const py = Math.sin(angle) * r;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
+  ctx.moveTo(cx, cy - s / 2);
+  ctx.lineTo(cx + s / 2, cy);
+  ctx.lineTo(cx, cy + s / 2);
+  ctx.lineTo(cx - s / 2, cy);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
 }
 
-export function createRenderer(canvas) {
-  const ctx = canvas.getContext('2d');
+function drawSpikes(ctx, cx, cy, s, color) {
+  ctx.save();
+  ctx.fillStyle = color;
+  for (let i = -1; i <= 1; i += 1) {
+    const x = cx + i * (s / 3);
+    ctx.beginPath();
+    ctx.moveTo(x - s / 6, cy + s / 4);
+    ctx.lineTo(x, cy - s / 3);
+    ctx.lineTo(x + s / 6, cy + s / 4);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
 
-  function drawMaze(state) {
-    const maze = state.maze;
-    const size = maze.size;
-    const cell = BOARD.size / size;
-    const player = state.player;
-    const radius = lightRadius(player, LIGHT.radius, LIGHT.oilRadius);
-    // On the title screen the fog lifts everywhere, so the whole maze reads at a glance.
-    const noFog = state.screen === 'title';
-    const seen = (x, y) => {
-      if (noFog) return true;
-      const dx = x - player.x;
-      const dy = y - player.y;
-      return Math.abs(dx) + Math.abs(dy) <= radius;
-    };
+function drawPortalPad(ctx, cx, cy, s, color, time) {
+  const pulse = 1 + 0.12 * Math.sin(time / 300);
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(2, s / 10);
+  ctx.beginPath();
+  ctx.arc(cx, cy, (s / 2.4) * pulse, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, s / 5, time / 500, time / 500 + Math.PI * 1.4);
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.25;
+  ctx.beginPath();
+  ctx.arc(cx, cy, s / 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
 
-    ctx.fillStyle = PALETTE.floorDark;
-    ctx.fillRect(BOARD.x, BOARD.y, BOARD.size, BOARD.size);
+function drawHud(ctx, world, phase) {
+  ctx.fillStyle = PALETTE.panel;
+  ctx.fillRect(0, 0, VIEW_W, HUD_H);
+  ctx.fillStyle = PALETTE.panelEdge;
+  ctx.fillRect(0, HUD_H - 2, VIEW_W, 2);
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = PALETTE.hudText;
+  ctx.font = 'bold 20px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`LEVEL ${world.levelIndex + 1} / 5`, 24, HUD_H / 2 + 1);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = world.timeLeft <= 30 && phase === 'playing' ? '#f87171' : PALETTE.hudText;
+  ctx.fillText(`TIME ${formatTime(world.timeLeft)}`, 480, HUD_H / 2 + 1);
+  ctx.fillStyle = PALETTE.hudText;
+  ctx.fillText(`SCORE ${world.score.toLocaleString('en-US')}`, 720, HUD_H / 2 + 1);
+  ctx.textAlign = 'right';
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillStyle = PALETTE.hudDim;
+  ctx.fillText('HEARTS', 1130, HUD_H / 2 + 1);
+  for (let i = 0; i < 5; i += 1) {
+    const cx = 1152 + i * 24;
+    drawHeart(ctx, cx, HUD_H / 2 + 1, 22, i < world.player.hearts ? '#f43f5e' : '#334155');
+  }
+}
 
-    for (let y = 0; y < size; y += 1) {
-      for (let x = 0; x < size; x += 1) {
-        const rect = cellRect(state, x, y);
-        const explored = state.explored.has(keyOf(x, y));
-        if (maze.at(x, y) !== FLOOR) {
-          if (!explored) continue;
-          ctx.fillStyle = seen(x, y) ? PALETTE.wall : '#26344f';
-          ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-          if (seen(x, y)) {
-            ctx.fillStyle = PALETTE.wallTop;
-            ctx.fillRect(rect.x, rect.y, rect.w, Math.max(2, cell * 0.12));
-            ctx.fillStyle = PALETTE.wallEdge;
-            ctx.fillRect(rect.x, rect.y + rect.h - 1, rect.w, 1);
-          }
+function drawBoard(ctx, world, time) {
+  const { cell, ox, oy } = boardGeometry(world);
+  const size = world.layout.size;
+  const grid = world.layout.grid;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const px = ox + x * cell;
+      const py = oy + y * cell;
+      const visible = isVisible(world, x, y);
+      const seen = world.explored.has(cellKey(x, y));
+      if (grid[y][x] === 1) {
+        if (!visible && !seen) {
+          ctx.fillStyle = PALETTE.floorDark;
+          ctx.fillRect(px, py, cell, cell);
           continue;
         }
-        if (!explored) continue;
-        ctx.fillStyle = seen(x, y) ? PALETTE.floor : PALETTE.floorSeen;
-        ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-        if (seen(x, y) && isDeadEnd(maze, x, y) && !(x === maze.exit.x && y === maze.exit.y)) {
-          ctx.fillStyle = 'rgba(124, 106, 168, 0.55)';
-          ctx.beginPath();
-          ctx.arc(rect.x + rect.w / 2, rect.y + rect.h / 2, Math.max(2, cell * 0.1), 0, Math.PI * 2);
-          ctx.fill();
+        ctx.fillStyle = visible ? PALETTE.wall : PALETTE.wallDark;
+        ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+        if (visible) {
+          ctx.fillStyle = PALETTE.wallTop;
+          ctx.fillRect(px + 1, py + 1, cell - 2, Math.max(2, cell / 8));
+          ctx.fillStyle = PALETTE.wallSide;
+          ctx.fillRect(px + 1, py + cell - Math.max(2, cell / 8) - 1, cell - 2, Math.max(2, cell / 8));
         }
+        continue;
+      }
+      ctx.fillStyle = visible ? PALETTE.floorLit : seen ? PALETTE.floorSeen : PALETTE.floorDark;
+      ctx.fillRect(px, py, cell, cell);
+      if (visible) {
+        ctx.strokeStyle = PALETTE.grid;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(px + 0.5, py + 0.5, cell - 1, cell - 1);
       }
     }
-
-    // Traps, doors, keys, pickups and embers, only where the lantern reaches.
-    const drawIfSeen = (x, y, draw) => {
-      if (seen(x, y)) draw(cellRect(state, x, y));
-    };
-    for (const k of maze.traps) {
-      const [x, y] = k.split(',').map(Number);
-      drawIfSeen(x, y, (rect) => {
-        ctx.fillStyle = PALETTE.trap;
-        ctx.beginPath();
-        ctx.moveTo(rect.x + rect.w * 0.5, rect.y + rect.h * 0.18);
-        ctx.lineTo(rect.x + rect.w * 0.82, rect.y + rect.h * 0.82);
-        ctx.lineTo(rect.x + rect.w * 0.18, rect.y + rect.h * 0.82);
-        ctx.closePath();
-        ctx.fill();
-      });
-    }
-    for (const [k, door] of maze.doors) {
-      const [x, y] = k.split(',').map(Number);
-      drawIfSeen(x, y, (rect) => {
-        ctx.fillStyle = door.locked ? PALETTE.door : '#4c3a78';
-        ctx.fillRect(rect.x + rect.w * 0.12, rect.y + rect.h * 0.08, rect.w * 0.76, rect.h * 0.84);
-        ctx.fillStyle = door.locked ? '#d6c8ff' : '#8b7bb8';
-        ctx.beginPath();
-        ctx.arc(rect.x + rect.w / 2, rect.y + rect.h / 2, Math.max(2, cell * 0.09), 0, Math.PI * 2);
-        ctx.fill();
-      });
-    }
-    for (const k of maze.keys) {
-      const [x, y] = k.split(',').map(Number);
-      drawIfSeen(x, y, (rect) => {
-        ctx.strokeStyle = PALETTE.key;
-        ctx.lineWidth = Math.max(2, cell * 0.09);
-        ctx.beginPath();
-        ctx.arc(rect.x + rect.w * 0.38, rect.y + rect.h * 0.42, cell * 0.16, 0, Math.PI * 2);
-        ctx.moveTo(rect.x + rect.w * 0.52, rect.y + rect.h * 0.55);
-        ctx.lineTo(rect.x + rect.w * 0.82, rect.y + rect.h * 0.8);
-        ctx.moveTo(rect.x + rect.w * 0.68, rect.y + rect.h * 0.68);
-        ctx.lineTo(rect.x + rect.w * 0.62, rect.y + rect.h * 0.82);
-        ctx.stroke();
-      });
-    }
-    for (const [k, kind] of maze.pickups) {
-      const [x, y] = k.split(',').map(Number);
-      drawIfSeen(x, y, (rect) => {
-        const color = TOOL_DEFS[kind].color;
-        const cx = rect.x + rect.w / 2;
-        const cy = rect.y + rect.h / 2;
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(cx, cy, Math.max(3, cell * 0.26), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#0d1320';
-        ctx.font = `bold ${Math.max(9, cell * 0.42)}px ${FONT}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(kind === 'bomb' ? 'B' : kind === 'oil' ? 'L' : 'C', cx, cy + 1);
-      });
-    }
-    for (const k of maze.embers) {
-      const [x, y] = k.split(',').map(Number);
-      drawIfSeen(x, y, (rect) => {
-        drawStar(ctx, rect.x + rect.w / 2, rect.y + rect.h / 2, Math.max(3, cell * 0.2), PALETTE.ember);
-      });
-    }
-
-    // The exit: a green portal that pulses, always drawn once its cell is explored.
-    const exitRect = cellRect(state, maze.exit.x, maze.exit.y);
-    if (state.explored.has(keyOf(maze.exit.x, maze.exit.y))) {
-      const pulse = 0.75 + 0.25 * Math.sin(Date.now() / 280);
-      const cx = exitRect.x + exitRect.w / 2;
-      const cy = exitRect.y + exitRect.h / 2;
-      const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, cell * 0.9 * pulse);
-      glow.addColorStop(0, 'rgba(52, 211, 153, 0.85)');
-      glow.addColorStop(1, 'rgba(52, 211, 153, 0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(exitRect.x - cell, exitRect.y - cell, cell * 3, cell * 3);
-      ctx.fillStyle = PALETTE.exit;
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(4, cell * 0.3), 0, Math.PI * 2);
+  }
+  // Start marker.
+  const sx = ox + world.layout.start.x * cell + cell / 2;
+  const sy = oy + world.layout.start.y * cell + cell / 2;
+  if (isVisible(world, world.layout.start.x, world.layout.start.y)) {
+    ctx.strokeStyle = '#e0f2fe';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, cell * 0.3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#e0f2fe';
+    ctx.font = `bold ${Math.max(9, Math.floor(cell / 4.5))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    // Dark outline so the label stays readable over the player token
+    // standing on the start cell.
+    ctx.lineWidth = Math.max(2, cell / 14);
+    ctx.strokeStyle = '#0a1626';
+    ctx.strokeText('START', sx, sy + cell * 0.38);
+    ctx.fillText('START', sx, sy + cell * 0.38);
+  }
+  // Locked doors sit on the edge between two cells.
+  for (const door of world.layout.doors) {
+    if (door.open) continue;
+    const aVisible = isVisible(world, door.x1, door.y1);
+    const bVisible = isVisible(world, door.x2, door.y2);
+    if (!aVisible && !bVisible) continue;
+    const mx = ox + ((door.x1 + door.x2 + 1) / 2) * cell;
+    const my = oy + ((door.y1 + door.y2 + 1) / 2) * cell;
+    const vertical = door.x1 !== door.x2;
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.fillStyle = PALETTE.door;
+    if (vertical) {
+      roundRect(ctx, -cell / 10, -cell / 2 + 2, cell / 5, cell - 4, cell / 10);
       ctx.fill();
-      ctx.fillStyle = '#06281c';
-      ctx.font = `bold ${Math.max(9, cell * 0.4)}px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('EXIT', cx, cy + 1);
+      ctx.fillStyle = PALETTE.doorEdge;
+      ctx.fillRect(-cell / 10, -cell / 2 + 2, cell / 5, Math.max(2, cell / 10));
+    } else {
+      roundRect(ctx, -cell / 2 + 2, -cell / 10, cell - 4, cell / 5, cell / 10);
+      ctx.fill();
+      ctx.fillStyle = PALETTE.doorEdge;
+      ctx.fillRect(-cell / 2 + 2, -cell / 10, cell - 4, Math.max(2, cell / 10));
     }
-
-    // The compass needle, when it burns: a gold arrow from the player toward the exit.
-    if (player.compassLeft > 0) {
-      const dx = maze.exit.x - player.x;
-      const dy = maze.exit.y - player.y;
-      const angle = Math.atan2(dy, dx);
-      const px = BOARD.x + (player.rx + 0.5) * cell;
-      const py = BOARD.y + (player.ry + 0.5) * cell;
-      const len = cell * 1.1;
+    ctx.restore();
+  }
+  // Keys, shards, traps, portals: only where the player can see them.
+  for (const k of world.layout.keys) {
+    if (!isVisible(world, k.x, k.y)) continue;
+    drawKeyGlyph(ctx, ox + k.x * cell + cell / 2, oy + k.y * cell + cell / 2, cell * 0.62, PALETTE.key);
+  }
+  for (const s of world.layout.shards) {
+    if (!isVisible(world, s.x, s.y)) continue;
+    drawDiamond(ctx, ox + s.x * cell + cell / 2, oy + s.y * cell + cell / 2, cell * 0.5, PALETTE.shard);
+  }
+  for (const t of world.layout.traps) {
+    if (!isVisible(world, t.x, t.y)) continue;
+    const spent = world.triggeredTraps.has(cellKey(t.x, t.y));
+    drawSpikes(ctx, ox + t.x * cell + cell / 2, oy + t.y * cell + cell / 2, cell * 0.62, spent ? '#475569' : PALETTE.trap);
+  }
+  for (const p of world.layout.portals) {
+    if (!isVisible(world, p.x, p.y)) continue;
+    drawPortalPad(ctx, ox + p.x * cell + cell / 2, oy + p.y * cell + cell / 2, cell * 0.72, PALETTE.portal[p.pair % 3], time);
+  }
+  // Exit portal: drawn whenever its cell has been explored, so the way
+  // out stays findable. Always drawn in shot mode (fog is off there).
+  const ex = world.layout.exit;
+  if (world.explored.has(cellKey(ex.x, ex.y))) {
+    const cx = ox + ex.x * cell + cell / 2;
+    const cy = oy + ex.y * cell + cell / 2;
+    const pulse = 1 + 0.1 * Math.sin(time / 280);
+    ctx.save();
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = PALETTE.exit;
+    ctx.beginPath();
+    ctx.arc(cx, cy, (cell * 0.48) * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = PALETTE.exit;
+    ctx.lineWidth = Math.max(2, cell / 12);
+    ctx.beginPath();
+    ctx.arc(cx, cy, cell * 0.32 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = PALETTE.exitCore;
+    ctx.beginPath();
+    ctx.arc(cx, cy, cell * 0.16 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = PALETTE.exit;
+    ctx.font = `bold ${Math.max(10, Math.floor(cell / 4))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    // Dark outline so the label stays readable where it meets the ring.
+    ctx.lineWidth = Math.max(2, cell / 14);
+    ctx.strokeStyle = '#0a1626';
+    ctx.strokeText('EXIT', cx, cy + cell * 0.44);
+    ctx.fillText('EXIT', cx, cy + cell * 0.44);
+    ctx.restore();
+  }
+  // Frost wisps warn of dead ends the player has not entered yet.
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      if (grid[y][x] !== 0) continue;
+      if (!isVisible(world, x, y)) continue;
+      if (world.visitedDeadEnds.has(cellKey(x, y))) continue;
+      if (!isDeadEnd(grid, size, x, y)) continue;
+      if (x === world.player.x && y === world.player.y) continue;
+      const cx = ox + x * cell + cell / 2;
+      const cy = oy + y * cell + cell / 2;
       ctx.save();
-      ctx.translate(px, py);
-      ctx.rotate(angle);
-      ctx.fillStyle = PALETTE.compass;
+      ctx.globalAlpha = 0.65 + 0.2 * Math.sin(time / 400 + x + y);
+      ctx.fillStyle = PALETTE.wisp;
       ctx.beginPath();
-      ctx.moveTo(len, 0);
-      ctx.lineTo(-len * 0.4, len * 0.32);
-      ctx.lineTo(-len * 0.4, -len * 0.32);
-      ctx.closePath();
+      ctx.arc(cx, cy - cell * 0.08, cell * 0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.4;
+      ctx.beginPath();
+      ctx.arc(cx, cy + cell * 0.14, cell * 0.06, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
-
-    // The lantern keeper: a warm glow and a bright core that slides between cells.
-    const px = BOARD.x + (player.rx + 0.5) * cell;
-    const py = BOARD.y + (player.ry + 0.5) * cell;
-    const glowRadius = cell * (2.2 + (player.oilLeft > 0 ? 1.2 : 0));
-    const glow = ctx.createRadialGradient(px, py, 2, px, py, glowRadius);
-    glow.addColorStop(0, 'rgba(242, 201, 76, 0.35)');
-    glow.addColorStop(1, 'rgba(242, 201, 76, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(px - glowRadius, py - glowRadius, glowRadius * 2, glowRadius * 2);
-    const blink = player.invulnerable > 0 && Math.floor(Date.now() / 120) % 2 === 0;
-    if (!blink) {
-      ctx.fillStyle = PALETTE.player;
-      ctx.beginPath();
-      ctx.arc(px, py, Math.max(5, cell * 0.32), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = PALETTE.playerRing;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.fillStyle = '#0d1320';
-      ctx.beginPath();
-      ctx.arc(px + player.facing.x * cell * 0.12, py + player.facing.y * cell * 0.12, Math.max(2, cell * 0.1), 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Floating notes: pickups, costs and warnings, rising and fading.
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const floater of state.floaters) {
-      const rect = cellRect(state, floater.x, floater.y);
-      const alpha = Math.min(1, floater.life / 0.6);
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = floater.color;
-      ctx.font = `bold ${Math.max(12, cell * 0.42)}px ${FONT}`;
-      ctx.fillText(floater.text, rect.x + rect.w / 2, rect.y - (1.4 - floater.life) * 26);
-      ctx.globalAlpha = 1;
-    }
-
-    // Board frame.
-    ctx.strokeStyle = PALETTE.panelEdge;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(BOARD.x - 1, BOARD.y - 1, BOARD.size + 2, BOARD.size + 2);
   }
-
-  function drawMinimap(state) {
-    const maze = state.maze;
-    const size = maze.size;
-    const mapSize = 236;
-    const cell = mapSize / size;
-    const ox = PANEL.x + 12;
-    const oy = PANEL.y + 300;
-    ctx.fillStyle = PALETTE.floorDark;
-    ctx.fillRect(ox, oy, mapSize, mapSize);
-    for (let y = 0; y < size; y += 1) {
-      for (let x = 0; x < size; x += 1) {
-        if (maze.at(x, y) !== FLOOR) continue;
-        if (!state.explored.has(keyOf(x, y))) continue;
-        ctx.fillStyle = '#33415e';
-        ctx.fillRect(ox + x * cell, oy + y * cell, Math.ceil(cell), Math.ceil(cell));
-      }
-    }
-    if (state.explored.has(keyOf(maze.exit.x, maze.exit.y))) {
-      ctx.fillStyle = PALETTE.exit;
-      ctx.fillRect(ox + maze.exit.x * cell - 1, oy + maze.exit.y * cell - 1, cell + 2, cell + 2);
-    }
-    ctx.fillStyle = PALETTE.gold;
+  // Player.
+  const player = world.player;
+  const pcx = ox + player.rx * cell + cell / 2;
+  const pcy = oy + player.ry * cell + cell / 2;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(pcx, pcy + cell * 0.3, cell * 0.26, cell * 0.1, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = PALETTE.player;
+  ctx.strokeStyle = PALETTE.playerEdge;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(pcx, pcy, cell * 0.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#7c2d12';
+  ctx.beginPath();
+  ctx.arc(pcx - cell * 0.1, pcy - cell * 0.06, cell * 0.05, 0, Math.PI * 2);
+  ctx.arc(pcx + cell * 0.1, pcy - cell * 0.06, cell * 0.05, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  // Compass needle: a gold arrow from the player toward the exit.
+  if (world.now < world.compassUntil && world.status === 'playing') {
+    const angle = Math.atan2(ex.y - player.y, ex.x - player.x);
+    const ax = pcx + Math.cos(angle) * cell * 0.62;
+    const ay = pcy + Math.sin(angle) * cell * 0.62;
+    ctx.save();
+    ctx.translate(ax, ay);
+    ctx.rotate(angle);
+    ctx.fillStyle = PALETTE.exit;
     ctx.beginPath();
-    ctx.arc(ox + (state.player.x + 0.5) * cell, oy + (state.player.y + 0.5) * cell, Math.max(3, cell * 0.7), 0, Math.PI * 2);
+    ctx.moveTo(cell * 0.3, 0);
+    ctx.lineTo(-cell * 0.14, -cell * 0.12);
+    ctx.lineTo(-cell * 0.14, cell * 0.12);
+    ctx.closePath();
     ctx.fill();
-    ctx.strokeStyle = PALETTE.panelEdge;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(ox, oy, mapSize, mapSize);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `12px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText('MAP — fills as you explore', ox, oy + mapSize + 18);
+    ctx.restore();
   }
-
-  function drawPanel(state) {
-    const player = state.player;
-    const level = LEVELS[state.levelIndex];
-    ctx.fillStyle = PALETTE.panel;
-    ctx.fillRect(PANEL.x, PANEL.y, PANEL.width, PANEL.height);
-    ctx.strokeStyle = PALETTE.panelEdge;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(PANEL.x, PANEL.y, PANEL.width, PANEL.height);
-
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = `bold 22px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(`Level ${state.levelIndex + 1} of ${LEVELS.length}`, PANEL.x + 16, PANEL.y + 34);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `14px ${FONT}`;
-    ctx.fillText(`Maze ${level.size}×${level.size}  ·  ${level.traps} traps  ·  ${level.doors} locked doors`, PANEL.x + 16, PANEL.y + 58);
-
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = `bold 16px ${FONT}`;
-    ctx.fillText('TOOLS', PANEL.x + 16, PANEL.y + 100);
-    const tools = [
-      ['bomb', 'Bomb [B] — blast a wall'],
-      ['key', 'Key — opens a locked door'],
-      ['oil', 'Lantern oil [L] — wider light'],
-      ['compass', 'Compass [C] — point at exit'],
-    ];
-    tools.forEach(([kind, label], i) => {
-      const y = PANEL.y + 126 + i * 34;
-      ctx.fillStyle = TOOL_DEFS[kind].color;
-      ctx.beginPath();
-      ctx.arc(PANEL.x + 28, y - 5, 9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#0d1320';
-      ctx.font = `bold 11px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(kind === 'bomb' ? 'B' : kind === 'key' ? 'K' : kind === 'oil' ? 'L' : 'C', PANEL.x + 28, y - 1);
-      ctx.fillStyle = PALETTE.text;
-      ctx.font = `15px ${FONT}`;
-      ctx.textAlign = 'left';
-      ctx.fillText(`${label}  × ${player.inventory[kind]}`, PANEL.x + 46, y);
-    });
-    if (player.oilLeft > 0) {
-      ctx.fillStyle = PALETTE.gold;
-      ctx.font = `14px ${FONT}`;
-      ctx.fillText(`Lantern burning bright: ${Math.ceil(player.oilLeft)}s`, PANEL.x + 16, PANEL.y + 268);
-    }
-    if (player.compassLeft > 0) {
-      ctx.fillStyle = PALETTE.compass;
-      ctx.font = `14px ${FONT}`;
-      ctx.fillText(`Compass pointing at the exit: ${Math.ceil(player.compassLeft)}s`, PANEL.x + 16, PANEL.y + 288);
-    }
-
-    drawMinimap(state);
-
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `13px ${FONT}`;
-    const help = [
-      'Move: WASD / arrows, or click a lit tile',
-      'Bomb: B, or click a wall beside you',
-      'Oil: L · Compass: C · Pause: P · Mute: M',
-      'Embers give +50 and +3s. Traps cost a heart.',
-      'A dead end costs 3s — feel it coming: a violet',
-      'wisp marks the corridor before the end.',
-    ];
-    help.forEach((line, i) => ctx.fillText(line, PANEL.x + 16, PANEL.y + 590 + i * 20));
+  // Floaters.
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  for (const f of world.floaters) {
+    const fx = ox + f.x * cell + cell / 2;
+    const fy = oy + f.y * cell + cell / 2 - (f.t / 1400) * 26;
+    ctx.globalAlpha = Math.max(0, 1 - f.t / 1400);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, fx, fy);
   }
+  ctx.globalAlpha = 1;
+}
 
-  function drawTopBar(state, best) {
-    const player = state.player;
-    ctx.fillStyle = PALETTE.panel;
-    ctx.fillRect(0, 0, FIELD.width, 64);
-    ctx.strokeStyle = PALETTE.panelEdge;
+function drawMinimap(ctx, world) {
+  const size = world.layout.size;
+  const mapSize = 200;
+  const mx = PANEL_X + 12;
+  const my = 108;
+  const cell = mapSize / size;
+  ctx.fillStyle = PALETTE.floorDark;
+  ctx.fillRect(mx, my, mapSize, mapSize);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const seen = world.explored.has(cellKey(x, y));
+      if (world.layout.grid[y][x] === 1) {
+        if (!seen) continue;
+        ctx.fillStyle = PALETTE.wallDark;
+      } else {
+        ctx.fillStyle = isVisible(world, x, y) ? PALETTE.floorLit : seen ? PALETTE.floorSeen : PALETTE.floorDark;
+      }
+      ctx.fillRect(mx + x * cell, my + y * cell, Math.ceil(cell), Math.ceil(cell));
+    }
+  }
+  ctx.strokeStyle = PALETTE.panelEdge;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(mx + 0.5, my + 0.5, mapSize - 1, mapSize - 1);
+  const ex = world.layout.exit;
+  ctx.fillStyle = PALETTE.exit;
+  ctx.beginPath();
+  ctx.arc(mx + (ex.x + 0.5) * cell, my + (ex.y + 0.5) * cell, Math.max(3, cell * 0.7), 0, Math.PI * 2);
+  ctx.fill();
+  for (const p of world.layout.portals) {
+    ctx.fillStyle = PALETTE.portal[p.pair % 3];
     ctx.beginPath();
-    ctx.moveTo(0, 64);
-    ctx.lineTo(FIELD.width, 64);
-    ctx.stroke();
+    ctx.arc(mx + (p.x + 0.5) * cell, my + (p.y + 0.5) * cell, Math.max(2, cell * 0.45), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const player = world.player;
+  ctx.fillStyle = PALETTE.player;
+  ctx.strokeStyle = PALETTE.playerEdge;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(mx + (player.rx + 0.5) * cell, my + (player.ry + 0.5) * cell, Math.max(3, cell * 0.7), 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+}
 
-    ctx.fillStyle = PALETTE.gold;
-    ctx.font = `bold 24px ${FONT}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('LUMEN LABYRINTH', 24, 33);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `14px ${FONT}`;
-    ctx.fillText('a maze of lantern light', 250, 34);
-
-    for (let i = 0; i < 3; i += 1) {
-      drawHeart(ctx, 560 + i * 30, 32, 22, i < player.hearts);
-    }
-
-    const lowTime = state.timeLeft <= 30;
-    ctx.fillStyle = lowTime ? PALETTE.trap : PALETTE.text;
-    ctx.font = `bold 26px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(formatTime(state.timeLeft), 760, 33);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `13px ${FONT}`;
-    ctx.fillText('TIME', 760, 54);
-
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = `bold 22px ${FONT}`;
+function drawSidePanel(ctx, world) {
+  ctx.fillStyle = PALETTE.panel;
+  ctx.fillRect(PANEL_X, BOARD_TOP, PANEL_W, BOARD_BOTTOM - BOARD_TOP);
+  ctx.fillStyle = PALETTE.panelEdge;
+  ctx.fillRect(PANEL_X, BOARD_TOP, 2, BOARD_BOTTOM - BOARD_TOP);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = PALETTE.hudDim;
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText('MAP', PANEL_X + 12, 96);
+  drawMinimap(ctx, world);
+  let y = 348;
+  ctx.fillStyle = PALETTE.hudDim;
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText('TOOLS', PANEL_X + 12, y);
+  y += 26;
+  ctx.font = '15px system-ui, sans-serif';
+  const rows = [
+    { label: 'Pickaxe', count: world.player.inv.pickaxe, color: PALETTE.pickaxe, key: 'B' },
+    { label: 'Crystal Key', count: world.player.inv.keys, color: PALETTE.key, key: 'auto' },
+    { label: 'Prism', count: world.player.inv.prisms, color: PALETTE.prism, key: 'L' },
+    { label: 'Compass', count: world.player.inv.compasses, color: PALETTE.compass, key: 'C' },
+  ];
+  for (const row of rows) {
+    ctx.fillStyle = row.color;
+    ctx.fillRect(PANEL_X + 12, y - 11, 12, 12);
+    ctx.fillStyle = PALETTE.hudText;
+    ctx.fillText(`${row.label}`, PANEL_X + 32, y);
     ctx.textAlign = 'right';
-    ctx.fillText(`SCORE ${state.runScore + state.score}`, 1100, 33);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `13px ${FONT}`;
-    ctx.fillText(`BEST ${Math.max(best, state.runScore + state.score)}`, 1100, 54);
+    ctx.fillText(`x${row.count}  [${row.key}]`, PANEL_X + PANEL_W - 12, y);
     ctx.textAlign = 'left';
+    y += 24;
   }
-
-  function overlay(title, lines, accent, alpha = 0.82) {
-    ctx.fillStyle = `rgba(10, 14, 23, ${alpha})`;
-    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    ctx.fillStyle = accent ?? PALETTE.gold;
-    ctx.font = `bold 54px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    ctx.fillText(title, FIELD.width / 2, 300);
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = `20px ${FONT}`;
-    lines.forEach((line, i) => ctx.fillText(line, FIELD.width / 2, 350 + i * 32));
-    ctx.textAlign = 'left';
+  y += 10;
+  ctx.fillStyle = PALETTE.hudDim;
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText('GOAL', PANEL_X + 12, y);
+  y += 24;
+  ctx.fillStyle = PALETTE.hudText;
+  ctx.font = '14px system-ui, sans-serif';
+  const goalLines = [
+    'Reach the gold portal.',
+    'Spikes cost 1 heart and 5s.',
+    'Dead ends cost 3s — watch',
+    'for the violet wisps.',
+    'Portals jump across the maze.',
+  ];
+  for (const line of goalLines) {
+    ctx.fillText(line, PANEL_X + 12, y);
+    y += 20;
   }
+  y += 12;
+  ctx.fillStyle = PALETTE.hudDim;
+  ctx.font = 'bold 15px system-ui, sans-serif';
+  ctx.fillText('LEVEL', PANEL_X + 12, y);
+  y += 24;
+  ctx.fillStyle = PALETTE.hudText;
+  ctx.font = '14px system-ui, sans-serif';
+  ctx.fillText(`Traps ${world.layout.traps.length}  ·  Doors ${world.layout.doors.length}`, PANEL_X + 12, y);
+  y += 20;
+  ctx.fillText(`Portals ${world.layout.portals.length / 2}  ·  Shards ${world.layout.shards.length}`, PANEL_X + 12, y);
+  y += 34;
+  ctx.fillStyle = PALETTE.hudDim;
+  ctx.font = '13px system-ui, sans-serif';
+  ctx.fillText('Move: WASD / arrows / click', PANEL_X + 12, y);
+  y += 18;
+  ctx.fillText('P pause  ·  M mute', PANEL_X + 12, y);
+}
 
-  function draw(state, screen, best) {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = PALETTE.backdrop;
-    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+function drawOverlayPanel(ctx, lines, time) {
+  const width = 580;
+  const lineH = 30;
+  const titleH = 58;
+  const height = titleH + lines.length * lineH + 46;
+  const x = (VIEW_W - width) / 2;
+  const y = 300 - height / 2;
+  ctx.fillStyle = 'rgba(5, 11, 20, 0.45)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.save();
+  ctx.fillStyle = 'rgba(10, 22, 40, 0.94)';
+  ctx.strokeStyle = PALETTE.panelEdge;
+  ctx.lineWidth = 2;
+  roundRect(ctx, x, y, width, height, 14);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+  return { x, y, width, height };
+}
 
-    if (screen === SCREEN_TITLE) {
-      drawMaze(state);
-      drawTopBar(state, best);
-      drawPanel(state);
-      overlay('LUMEN LABYRINTH', [
-        'Five lantern-lit mazes. One way out of each.',
-        'WASD or arrows to walk · click a lit tile to go there',
-        'Bombs break walls · keys open doors · embers buy time',
-        'A wrong turn costs you. A dead end costs 3 seconds.',
-        '',
-        'Press Enter or click to light your lantern',
-      ], undefined, 0.66);
-      return;
-    }
-
-    drawMaze(state);
-    drawTopBar(state, best);
-    drawPanel(state);
-
-    if (state.messageT > 0 && state.message) {
-      ctx.fillStyle = 'rgba(13, 19, 32, 0.9)';
-      const width = ctx.measureText(state.message).width + 36;
-      ctx.fillRect((FIELD.width - width) / 2, 716, width, 40);
-      ctx.strokeStyle = PALETTE.panelEdge;
-      ctx.strokeRect((FIELD.width - width) / 2, 716, width, 40);
-      ctx.fillStyle = PALETTE.text;
-      ctx.font = `16px ${FONT}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(state.message, FIELD.width / 2, 737);
-      ctx.textAlign = 'left';
-    }
-
-    if (screen === SCREEN_PAUSED) {
-      overlay('PAUSED', ['Press P or Enter to keep walking'], PALETTE.muted);
-    } else if (screen === SCREEN_LEVEL) {
-      const bonus = state.levelBonus ?? { time: 0, hearts: 0, gained: 0 };
-      overlay(`LEVEL ${state.levelIndex + 1} CLEAR`, [
-        `Time bonus  +${bonus.time}`,
-        `Heart bonus  +${bonus.hearts}`,
-        `Level score  +${bonus.gained}   ·   Total ${state.runScore}`,
-        '',
-        'Press Enter for the next maze — it is bigger, darker,',
-        'and hungrier than this one.',
-      ], PALETTE.exit);
-    } else if (screen === SCREEN_WIN) {
-      overlay('THE LABYRINTH IS LIT', [
-        `You found every exit. Total score ${state.runScore}.`,
-        `${state.stats.steps} steps  ·  ${state.stats.embers} embers  ·  ${state.stats.trapsHit} traps survived`,
-        `${state.stats.bombsUsed} walls blasted  ·  ${state.stats.deadEnds} dead ends paid for`,
-        '',
-        'Press Enter to walk it all again',
-      ], PALETTE.exit);
-    } else if (screen === SCREEN_OVER) {
-      overlay('THE LIGHT GOES OUT', [
-        state.overReason,
-        `You reached level ${state.levelIndex + 1} with ${state.runScore + state.score} points.`,
-        '',
-        'Press Enter to light the lantern again',
-      ], PALETTE.trap);
-    }
+function drawOverlay(ctx, world, phase) {
+  let title = '';
+  let titleColor = PALETTE.title;
+  let lines = [];
+  if (phase === 'title') {
+    title = 'FROSTVALE MAZE';
+    lines = [
+      { text: 'An ice-crystal maze. Find the gold portal.', color: PALETTE.hudDim, size: 18 },
+      { text: 'Move: WASD, arrow keys, or click a lit tile.', color: PALETTE.hudText, size: 16 },
+      { text: 'B pickaxe breaks a wall  ·  L prism widens the light', color: PALETTE.hudText, size: 16 },
+      { text: 'C compass points to the exit  ·  P pause  ·  M mute', color: PALETTE.hudText, size: 16 },
+      { text: 'Portals jump across the maze. Spikes and dead ends cost you.', color: PALETTE.hudText, size: 16 },
+      { text: 'Press ENTER to start', color: PALETTE.accent, size: 18 },
+    ];
+  } else if (phase === 'paused') {
+    title = 'PAUSED';
+    lines = [{ text: 'Press P to resume', color: PALETTE.accent, size: 18 }];
+  } else if (phase === 'clear') {
+    title = `LEVEL ${world.levelIndex + 1} CLEAR!`;
+    titleColor = PALETTE.exit;
+    const bonus = world.clearBonus || { timeBonus: 0, heartBonus: 0, total: world.score };
+    lines = [
+      { text: `Time bonus  +${bonus.timeBonus}`, color: PALETTE.hudText, size: 18 },
+      { text: `Hearts bonus  +${bonus.heartBonus}`, color: PALETTE.hudText, size: 18 },
+      { text: `Total score  ${bonus.total.toLocaleString('en-US')}`, color: PALETTE.accent, size: 20 },
+      {
+        text: world.levelIndex + 1 >= 5 ? 'Press ENTER to play again' : 'Press ENTER for the next level',
+        color: PALETTE.accent,
+        size: 18,
+      },
+    ];
+  } else if (phase === 'failed') {
+    title = 'LEVEL FAILED';
+    titleColor = '#f87171';
+    lines = [
+      { text: world.failReason === 'time' ? 'Time ran out!' : 'Out of hearts!', color: PALETTE.hudText, size: 18 },
+      { text: 'Press R to retry this level', color: PALETTE.accent, size: 18 },
+    ];
+  } else if (phase === 'won') {
+    title = 'YOU WIN!';
+    titleColor = PALETTE.exit;
+    lines = [
+      { text: `Final score  ${world.score.toLocaleString('en-US')}`, color: PALETTE.accent, size: 20 },
+      { text: 'You escaped all five frost mazes.', color: PALETTE.hudText, size: 18 },
+      { text: 'Press ENTER to play again', color: PALETTE.accent, size: 18 },
+    ];
+  } else {
+    return;
   }
+  const panel = drawOverlayPanel(ctx, lines, 0);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = titleColor;
+  ctx.font = 'bold 40px system-ui, sans-serif';
+  ctx.fillText(title, VIEW_W / 2, panel.y + 34);
+  let y = panel.y + 34 + 34;
+  for (const line of lines) {
+    ctx.fillStyle = line.color;
+    ctx.font = `${line.size === 20 ? 'bold' : ''} ${line.size}px system-ui, sans-serif`;
+    ctx.fillText(line.text, VIEW_W / 2, y);
+    y += 30;
+  }
+}
 
-  return { draw };
+export function drawGame(ctx, app) {
+  const { world, phase, time } = app;
+  ctx.fillStyle = PALETTE.page;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  drawHud(ctx, world, phase);
+  drawBoard(ctx, world, time);
+  drawSidePanel(ctx, world);
+  if (phase !== 'playing') drawOverlay(ctx, world, phase);
 }
