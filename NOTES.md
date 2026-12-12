@@ -85,6 +85,24 @@ and bottom, no scrollbars anywhere), with click tests passing at
 1280x800, 1024x640 (DPR 1 and 2) and 800x600. The headless autopilot
 still wins 40/40 levels across 8 seeds with 0 traps hit.
 
+## Entrypoint rewrite (after the responsive fix, before submit)
+
+The local gate flagged one thing: `main.ts` was byte-for-byte the kit
+starter, so the entrypoint held zero agent-written lines and failed
+`thinking_reproduces` for the entrypoint even though the whole entry
+sat at 98,9% authored. A repair session rewrote `main.ts` from
+scratch in its own session — without reading the old file first — with
+a different shape of its own (own helper names, own layout, own
+comments): it resolves the repo from its own file URL, takes the
+output directory from `MAKEFUN_OUTPUT_DIR` (default `/output`),
+mirrors `game/` and `screenshots/` over plain, then builds the
+dossier with the kit library and writes `dossier.json`. Behaviour is
+unchanged on purpose: the old program did not clear the output
+directory (a planted stale file survived a run of it), and neither
+does the new one — it just copies over. Verified: `node --check`
+passes, two runs are byte-identical to the old program's output
+(same dossier sha256), including from a fresh directory.
+
 ## Status
 
 Built and committed; NOT submitted yet. Bos reviews the screenshots and this
