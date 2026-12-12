@@ -69,6 +69,22 @@ minimap, palette and all UI text checked at full size and at 320px wide.
   references are the local dev server in comments/console output.
 - Static files only, no cookies, no service worker. LICENSE MIT.
 
+## Responsive fix (after v2, before submit)
+
+v2 shipped with a fixed 1280x800 canvas, so a smaller desktop window
+cropped the game. The canvas is responsive now: the game still draws in
+its 1280x800 design space, but the element takes the largest 16:10 box
+that fits the window, letterboxed on the navy page background, with a
+backing store scaled by the device pixel ratio (capped at 2) so it stays
+sharp. Mouse clicks map through the element's own rectangle into design
+coordinates, so click-to-walk stays exact at any window size or pixel
+ratio. The four screenshots are byte-identical to the pre-fix renders
+(the 1280x800 frame did not change), and the game was checked live at
+1024x640 (fills the window) and 800x600 (800x500 centred, navy bars top
+and bottom, no scrollbars anywhere), with click tests passing at
+1280x800, 1024x640 (DPR 1 and 2) and 800x600. The headless autopilot
+still wins 40/40 levels across 8 seeds with 0 traps hit.
+
 ## Status
 
 Built and committed; NOT submitted yet. Bos reviews the screenshots and this

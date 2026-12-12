@@ -15,9 +15,37 @@ const shotName = params.get('shot');
 const seedParam = Number(params.get('seed') || '7');
 
 const canvas = document.getElementById('game');
-canvas.width = VIEW_W;
-canvas.height = VIEW_H;
 const ctx = canvas.getContext('2d');
+
+// Responsive fit: the game always draws in its 1280x800 design space.
+// The canvas element takes the largest 16:10 box that fits the window,
+// letterboxed on the navy page background, with a backing store scaled by
+// the device pixel ratio (capped at 2) so it stays sharp on dense screens.
+const DPR_CAP = 2;
+
+function fitCanvas() {
+  const fit = Math.min(window.innerWidth / VIEW_W, window.innerHeight / VIEW_H);
+  const cssW = Math.max(1, Math.floor(VIEW_W * fit));
+  const cssH = Math.max(1, Math.floor(VIEW_H * fit));
+  const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP);
+  canvas.style.width = `${cssW}px`;
+  canvas.style.height = `${cssH}px`;
+  const pxW = Math.round(cssW * dpr);
+  const pxH = Math.round(cssH * dpr);
+  if (canvas.width !== pxW || canvas.height !== pxH) {
+    canvas.width = pxW;
+    canvas.height = pxH;
+  }
+}
+
+// Draw one frame: map the design space exactly onto the backing store,
+// so a 1280x800 window renders pixel-identical to the fixed canvas.
+function drawScene(world, phase, time) {
+  ctx.setTransform(canvas.width / VIEW_W, 0, 0, canvas.height / VIEW_H, 0, 0);
+  drawGame(ctx, { world, phase, time });
+}
+
+fitCanvas();
 
 const app = {
   world: null,
@@ -120,12 +148,17 @@ if (shotName) {
   const scene = buildShot(shotName, seedParam);
   app.world = scene.world;
   app.phase = scene.phase;
-  drawGame(ctx, { world: scene.world, phase: scene.phase, time: 0 });
+  drawScene(scene.world, scene.phase, 0);
   document.title = `Frostvale Maze — shot ${shotName}`;
+  window.addEventListener('resize', () => {
+    fitCanvas();
+    drawScene(scene.world, scene.phase, 0);
+  });
 } else {
   app.world = createWorld(0, LEVELS[0], app.seedBase, true);
   app.phase = 'title';
   attachInput(canvas, hooks);
+  window.addEventListener('resize', fitCanvas);
   let last = performance.now();
   function frame(now) {
     const dt = Math.min(100, now - last);
@@ -137,7 +170,7 @@ if (shotName) {
       else if (app.world.status === 'failed') app.phase = 'failed';
     }
     drainEvents();
-    drawGame(ctx, { world: app.world, phase: app.phase, time: app.time });
+    drawScene(app.world, app.phase, app.time);
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

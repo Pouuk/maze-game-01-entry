@@ -1,7 +1,7 @@
 // Frostvale Maze — keyboard and mouse input.
 // One file, one job: translate keys and clicks into game actions.
 
-import { boardGeometry } from './render.js';
+import { VIEW_H, VIEW_W, boardGeometry } from './render.js';
 
 const DIRS = {
   ArrowUp: { dx: 0, dy: -1 },
@@ -66,10 +66,11 @@ export function attachInput(canvas, hooks) {
     if (hooks.getPhase() !== 'playing') return;
     const world = hooks.getWorld();
     const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    const mx = (event.clientX - rect.left) * scaleX;
-    const my = (event.clientY - rect.top) * scaleY;
+    // Map the click into the 1280x800 design space: the rect is in CSS
+    // pixels and the design spans the element exactly, so this holds at
+    // any window size and any device pixel ratio.
+    const mx = (event.clientX - rect.left) * (VIEW_W / rect.width);
+    const my = (event.clientY - rect.top) * (VIEW_H / rect.height);
     const { cell, ox, oy } = boardGeometry(world);
     const tx = Math.floor((mx - ox) / cell);
     const ty = Math.floor((my - oy) / cell);
