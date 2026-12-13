@@ -1,34 +1,60 @@
-// Frostvale Maze — the player: position, hearts and tool pouch.
-// One file, one job: everything the player carries and where they stand.
+// Thornwood Garden — the gardener: position, hearts and the tool pouch.
+// One file, one job: what the player is, where they stand, and how they walk.
 
-import { START_HEARTS } from './config.js';
+import { toolStart } from './config.js';
 
-export function createPlayer(x, y) {
+export function createPlayer(levelIndex, start) {
+  const tools = toolStart(levelIndex);
   return {
-    x,
-    y,
-    // Render position, eased toward the grid cell each frame.
-    rx: x,
-    ry: y,
-    facing: { dx: 1, dy: 0 },
-    hearts: START_HEARTS,
-    inv: { pickaxe: 1, keys: 0, prisms: 1, compasses: 1 },
+    x: start.x,
+    y: start.y,
+    px: start.x,
+    py: start.y,
+    tx: start.x,
+    ty: start.y,
+    moving: false,
+    hearts: 3,
+    maxHearts: 5,
+    keys: 0,
+    pickaxes: tools.pickaxes,
+    prisms: tools.prisms,
+    compasses: tools.compasses,
+    facing: { x: 1, y: 0 },
+    invulnerableUntil: 0,
+    prismUntil: 0,
+    compassUntil: 0,
+    portalCooldownUntil: 0,
   };
 }
 
-export function giveItem(player, kind, amount) {
-  if (kind === 'pickaxe') player.inv.pickaxe += amount;
-  if (kind === 'key') player.inv.keys += amount;
-  if (kind === 'prism') player.inv.prisms += amount;
-  if (kind === 'compass') player.inv.compasses += amount;
+// Walk the player toward their target tile, one smooth step at a time.
+// Returns true the moment the player arrives on the target tile.
+export function stepPlayer(player, dt, cellsPerSecond) {
+  if (!player.moving) return false;
+  const dx = player.tx - player.px;
+  const dy = player.ty - player.py;
+  const dist = Math.hypot(dx, dy);
+  const step = cellsPerSecond * dt;
+  if (dist <= step) {
+    player.px = player.tx;
+    player.py = player.ty;
+    player.x = player.tx;
+    player.y = player.ty;
+    player.moving = false;
+    return true;
+  }
+  player.px += (dx / dist) * step;
+  player.py += (dy / dist) * step;
+  return false;
 }
 
-export function hurtPlayer(player) {
-  player.hearts = Math.max(0, player.hearts - 1);
-  return player.hearts;
-}
-
-export function healPlayer(player, amount) {
-  player.hearts = Math.min(5, player.hearts + amount);
-  return player.hearts;
+// Send the player back to the entrance, on foot from wherever they stand.
+export function sendHome(player, start) {
+  player.x = start.x;
+  player.y = start.y;
+  player.px = start.x;
+  player.py = start.y;
+  player.tx = start.x;
+  player.ty = start.y;
+  player.moving = false;
 }

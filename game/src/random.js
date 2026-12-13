@@ -1,10 +1,9 @@
-// Frostvale Maze — small seeded random number generator.
-// One file, one job: every random choice in the game flows through here
-// so a seed rebuilds the exact same maze, every time.
+// Thornwood Garden — seeded random numbers, so every maze is reproducible.
+// One file, one job: a small deterministic generator and its helpers.
 
-export function makeRng(seed) {
+// Mulberry32: a tiny seeded generator with a decent spread for maze work.
+export function createRng(seed) {
   let a = seed >>> 0;
-  if (a === 0) a = 0x9e3779b9;
   return function next() {
     a |= 0;
     a = (a + 0x6d2b79f5) | 0;
@@ -14,17 +13,20 @@ export function makeRng(seed) {
   };
 }
 
-export function randomInt(rng, min, max) {
+// An integer in [min, max], both ends inclusive.
+export function rngInt(rng, min, max) {
   return min + Math.floor(rng() * (max - min + 1));
 }
 
-export function randomPick(rng, list) {
-  return list[Math.floor(rng() * list.length)];
+// One element of an array, uniformly.
+export function rngPick(rng, array) {
+  return array[Math.floor(rng() * array.length)];
 }
 
-export function shuffle(rng, list) {
-  const out = list.slice();
-  for (let i = out.length - 1; i > 0; i -= 1) {
+// A shuffled copy of an array (Fisher-Yates).
+export function rngShuffle(rng, array) {
+  const out = array.slice();
+  for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     const tmp = out[i];
     out[i] = out[j];

@@ -1,95 +1,82 @@
-// Frostvale Maze — synthesized sound effects, no audio files.
-// One file, one job: every blip and chime the game plays.
+// Thornwood Garden — synthesized sounds: no audio files, no network.
+// One file, one job: every beep and chime the game makes, all WebAudio.
 
-let audioCtx = null;
+let ctx = null;
 let muted = false;
 
-export function setMuted(value) {
-  muted = value;
-}
-
-export function isMuted() {
-  return muted;
-}
-
-function context() {
-  if (typeof window === 'undefined') return null;
-  if (!audioCtx) {
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AC();
-    } catch {
-      return null;
-    }
+function ensure() {
+  if (ctx !== null) return ctx;
+  try {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return null;
+    ctx = new AudioContext();
+  } catch {
+    ctx = null;
   }
-  if (audioCtx.state === 'suspended') audioCtx.resume();
-  return audioCtx;
+  return ctx;
 }
 
-function tone(freq, start, duration, type, volume) {
-  const ctx = context();
-  if (!ctx || muted) return;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = type;
-  osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
-  gain.gain.setValueAtTime(0, ctx.currentTime + start);
-  gain.gain.linearRampToValueAtTime(volume, ctx.currentTime + start + 0.01);
-  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + duration);
-  osc.connect(gain);
-  gain.connect(ctx.destination);
-  osc.start(ctx.currentTime + start);
-  osc.stop(ctx.currentTime + start + duration + 0.05);
+function tone(freq, ms, type, gain) {
+  if (muted) return;
+  const ac = ensure();
+  if (ac === null) return;
+  try {
+    if (ac.state === 'suspended') ac.resume();
+    const osc = ac.createOscillator();
+    const amp = ac.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.value = freq;
+    amp.gain.setValueAtTime(gain || 0.08, ac.currentTime);
+    amp.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + ms / 1000);
+    osc.connect(amp);
+    amp.connect(ac.destination);
+    osc.start();
+    osc.stop(ac.currentTime + ms / 1000);
+  } catch {
+    // Sound is garnish: a failure here must never break the game.
+  }
 }
 
-const SOUNDS = {
-  step: () => tone(520, 0, 0.06, 'sine', 0.08),
-  bump: () => tone(140, 0, 0.08, 'square', 0.06),
-  shard: () => {
-    tone(880, 0, 0.08, 'sine', 0.1);
-    tone(1320, 0.06, 0.1, 'sine', 0.08);
+export const sfx = {
+  setMuted(value) {
+    muted = !!value;
   },
-  key: () => {
-    tone(660, 0, 0.09, 'triangle', 0.12);
-    tone(990, 0.08, 0.12, 'triangle', 0.1);
+  step() {
+    tone(520, 60, 'sine', 0.04);
   },
-  trap: () => {
-    tone(220, 0, 0.15, 'sawtooth', 0.12);
-    tone(110, 0.1, 0.2, 'sawtooth', 0.1);
+  shard() {
+    tone(880, 90, 'sine', 0.07);
+    tone(1320, 120, 'sine', 0.05);
   },
-  door: () => {
-    tone(392, 0, 0.1, 'triangle', 0.12);
-    tone(523, 0.09, 0.14, 'triangle', 0.12);
+  trap() {
+    tone(160, 180, 'sawtooth', 0.08);
   },
-  blast: () => {
-    tone(90, 0, 0.25, 'sawtooth', 0.14);
-    tone(180, 0.05, 0.15, 'square', 0.08);
+  portal() {
+    tone(660, 100, 'sine', 0.06);
+    tone(990, 140, 'sine', 0.06);
   },
-  prism: () => {
-    tone(1046, 0, 0.12, 'sine', 0.1);
-    tone(1568, 0.1, 0.16, 'sine', 0.08);
+  key() {
+    tone(1040, 80, 'triangle', 0.07);
   },
-  compass: () => tone(784, 0, 0.14, 'triangle', 0.1),
-  portal: () => {
-    tone(440, 0, 0.1, 'sine', 0.1);
-    tone(880, 0.07, 0.14, 'sine', 0.1);
-    tone(1760, 0.14, 0.12, 'sine', 0.06);
+  door() {
+    tone(300, 120, 'triangle', 0.07);
   },
-  clear: () => {
-    tone(523, 0, 0.12, 'triangle', 0.12);
-    tone(659, 0.1, 0.12, 'triangle', 0.12);
-    tone(784, 0.2, 0.18, 'triangle', 0.12);
-    tone(1046, 0.3, 0.24, 'triangle', 0.12);
+  tool() {
+    tone(740, 90, 'triangle', 0.06);
   },
-  fail: () => {
-    tone(330, 0, 0.2, 'sawtooth', 0.1);
-    tone(220, 0.18, 0.3, 'sawtooth', 0.1);
+  deny() {
+    tone(220, 90, 'square', 0.05);
   },
-  deadend: () => tone(311, 0, 0.12, 'sine', 0.09),
-  deny: () => tone(160, 0, 0.09, 'square', 0.07),
+  warden() {
+    tone(110, 260, 'sawtooth', 0.09);
+  },
+  clear() {
+    tone(523, 140, 'sine', 0.08);
+    tone(659, 140, 'sine', 0.08);
+    tone(784, 220, 'sine', 0.08);
+  },
+  over() {
+    tone(392, 200, 'sine', 0.07);
+    tone(311, 300, 'sine', 0.07);
+  },
 };
-
-export function playSound(name) {
-  const fn = SOUNDS[name];
-  if (fn) fn();
-}

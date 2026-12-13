@@ -1,80 +1,108 @@
-// Frostvale Maze — keyboard and mouse input.
-// One file, one job: translate keys and clicks into game actions.
+// Thornwood Garden — keyboard and mouse: walk, tools, pause, click-to-walk.
+// One file, one job: turn keys and clicks into game actions.
 
-import { VIEW_H, VIEW_W, boardGeometry } from './render.js';
+import { VIEW_W, VIEW_H } from './config.js';
+import { boardGeometry, chipRects } from './render.js';
+import { requestMove, queuePath, planPath } from './world.js';
+import { usePickaxe, usePrism, useCompass } from './tools.js';
+import { sfx } from './audio.js';
 
-const DIRS = {
-  ArrowUp: { dx: 0, dy: -1 },
-  ArrowDown: { dx: 0, dy: 1 },
-  ArrowLeft: { dx: -1, dy: 0 },
-  ArrowRight: { dx: 1, dy: 0 },
-  KeyW: { dx: 0, dy: -1 },
-  KeyS: { dx: 0, dy: 1 },
-  KeyA: { dx: -1, dy: 0 },
-  KeyD: { dx: 1, dy: 0 },
+const KEYS = {
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  KeyW: [0, -1],
+  KeyS: [0, 1],
+  KeyA: [-1, 0],
+  KeyD: [1, 0],
 };
 
-export function attachInput(canvas, hooks) {
-  window.addEventListener('keydown', (event) => {
-    const phase = hooks.getPhase();
-    if (event.code === 'Enter') {
-      hooks.pressEnter();
-      event.preventDefault();
-      return;
-    }
-    if (event.code === 'KeyM') {
-      hooks.toggleMute();
-      return;
-    }
-    if (event.code === 'KeyP' || event.code === 'Escape') {
-      if (phase === 'playing' || phase === 'paused') hooks.pressPause();
-      return;
-    }
-    if (event.code === 'KeyR') {
-      if (phase === 'failed') hooks.pressRetry();
-      return;
-    }
-    if (phase !== 'playing') return;
-    const dir = DIRS[event.code];
-    if (dir) {
-      hooks.setHeldDir(dir);
-      hooks.clearWalk();
-      event.preventDefault();
-      return;
-    }
-    if (event.code === 'KeyB') {
-      hooks.pressTool('pickaxe');
-      return;
-    }
-    if (event.code === 'KeyL') {
-      hooks.pressTool('prism');
-      return;
-    }
-    if (event.code === 'KeyC') {
-      hooks.pressTool('compass');
-    }
-  });
+function useTool(game, index) {
+  const world = game.world;
+  if (game.mode !== 'play') return;
+  const result =
+    index === 0 ? usePickaxe(world) : index === 1 ? usePrism(world) : useCompass(world);
+  if (result.ok) sfx.tool();
+  else sfx.deny();
+}
 
-  window.addEventListener('keyup', (event) => {
-    const dir = DIRS[event.code];
-    if (!dir) return;
-    const held = hooks.getHeldDir();
-    if (held && held.dx === dir.dx && held.dy === dir.dy) hooks.clearHeldDir();
-  });
+// A client point on the canvas, mapped into the 1280x800 design space —
+// exact at any window size or pixel ratio, because it measures the element.
+function toDesign(canvas, clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: ((clientX - rect.left) / rect.width) * VIEW_W,
+    y: ((clientY - rect.top) / rect.height) * VIEW_H,
+  };
+}
 
-  canvas.addEventListener('mousedown', (event) => {
-    if (hooks.getPhase() !== 'playing') return;
-    const world = hooks.getWorld();
-    const rect = canvas.getBoundingClientRect();
-    // Map the click into the 1280x800 design space: the rect is in CSS
-    // pixels and the design spans the element exactly, so this holds at
-    // any window size and any device pixel ratio.
-    const mx = (event.clientX - rect.left) * (VIEW_W / rect.width);
-    const my = (event.clientY - rect.top) * (VIEW_H / rect.height);
-    const { cell, ox, oy } = boardGeometry(world);
-    const tx = Math.floor((mx - ox) / cell);
-    const ty = Math.floor((my - oy) / cell);
-    if (tx < 0 || ty < 0 || tx >= world.layout.size || ty >= world.layout.size) return;
-    hooks.clickTile(tx, ty);
-  });
+function onKey(game, event) {
+  const key = event.code;
+  if (key === 'Enter' || key === 'NumpadEnter') {
+    game.onEnter();
+    event.preventDefault();
+    return;
+  }
+  if (key === 'KeyM') {
+    game.muted = !game.muted;
+    sfx.setMuted(game.muted);
+    return;
+  }
+  if (key === 'KeyP' || key === 'Escape') {
+    game.onPauseKey();
+    return;
+  }
+  if (game.mode !== 'play') return;
+  if (key === 'KeyB') {
+    useTool(game, 0);
+    return;
+  }
+  if (key === 'KeyL') {
+    useTool(game, 1);
+    return;
+  }
+  if (key === 'KeyC') {
+    useTool(game, 2);
+    return;
+  }
+  const dir = KEYS[key];
+  if (!dir) return;
+  event.preventDefault();
+  const world = game.world;
+  world.pathQueue = [];
+  if (requestMove(world, dir[0], dir[1])) sfx.step();
+}
+
+function onPointer(game, canvas, event) {
+  const at = toDesign(canvas, event.clientX, event.clientY);
+  if (game.mode === 'title' || game.mode === 'clear' || game.mode === 'over') {
+    game.onEnter();
+    return;
+  }
+  if (game.mode !== 'play') return;
+  for (const chip of chipRects()) {
+    if (at.x >= chip.x && at.x <= chip.x + chip.w && at.y >= chip.y && at.y <= chip.y + chip.h) {
+      useTool(game, chip.index);
+      return;
+    }
+  }
+  const world = game.world;
+  const geom = boardGeometry(world.level);
+  const tx = Math.floor((at.x - geom.x) / geom.tile);
+  const ty = Math.floor((at.y - geom.y) / geom.tile);
+  if (tx < 0 || ty < 0 || tx >= world.level.size || ty >= world.level.size) return;
+  if (tx === world.player.x && ty === world.player.y) return;
+  const path = planPath(world, { x: tx, y: ty }, true);
+  if (path && path.length > 0) {
+    queuePath(world, path);
+    sfx.step();
+  } else {
+    sfx.deny();
+  }
+}
+
+export function attachInput(canvas, game) {
+  window.addEventListener('keydown', (event) => onKey(game, event));
+  canvas.addEventListener('pointerdown', (event) => onPointer(game, canvas, event));
 }

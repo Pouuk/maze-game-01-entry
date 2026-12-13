@@ -1,256 +1,235 @@
-// Frostvale Maze — the level in motion: timer, movement, pickups,
-// traps, doors, portals, dead ends and win/lose.
-// One file, one job: the rules of a run, with no drawing and no sound.
+// Thornwood Garden — game state: stepping, traps, wardens, scoring, level flow.
+// One file, one job: what happens when the gardener moves, and when it ends.
 
 import {
-  CLEAR_HEART_BONUS,
-  CLEAR_TIME_MULTIPLIER,
-  DEAD_END_PENALTY_SECONDS,
-  PRISM_RADIUS,
-  SHARD_SCORE,
-  SHARD_TIME_SECONDS,
-  STEP_MS,
-  TRAP_TIME_SECONDS,
-  VIEW_RADIUS,
+  generateLevel,
+  isFloorCell,
+  doorAt,
+  keyAt,
+  trapAt,
+  shardAt,
+  portalTwin,
+  isDeadEnd,
+  findPath,
+  wardenCellAt,
+  cellKey,
+} from './maze.js';
+import { createPlayer, stepPlayer, sendHome } from './player.js';
+import { lightRadius } from './tools.js';
+import {
+  COSTS,
+  WARDEN_STEP_MS,
+  PLAYER_STEP_MS,
+  INVULN_MS,
+  PORTAL_COOLDOWN_MS,
 } from './config.js';
-import { bfs, cellKey, edgeKey, generateLevel, isDeadEnd } from './maze.js';
-import { createPlayer, hurtPlayer } from './player.js';
-import { doorOnEdge, openDoor } from './tools.js';
 
-// The level table is passed in by main.js / shots.js so this module stays
-// importable from a bare Node test without pulling in the browser code.
-export function createWorld(levelIndex, def, seed, fog = true) {
-  const layout = generateLevel(def, seed);
-  const world = {
+export function createWorld(seed, levelIndex, score) {
+  const level = generateLevel(levelIndex, seed);
+  return {
+    seed,
     levelIndex,
-    def,
-    layout,
-    player: createPlayer(layout.start.x, layout.start.y),
-    timeLeft: def.time,
-    score: 0,
-    status: 'playing',
-    failReason: null,
-    now: 0,
-    explored: new Set([cellKey(layout.start.x, layout.start.y)]),
-    visitedDeadEnds: new Set(),
-    triggeredTraps: new Set(),
-    prismUntil: 0,
-    compassUntil: 0,
-    portalCooldownUntil: 0,
-    walkPath: [],
-    heldDir: null,
-    moveAcc: 0,
-    floaters: [],
-    events: [],
-    stats: { steps: 0, trapsHit: 0, doorsOpened: 0, portalsUsed: 0, shardsGot: 0 },
+    level,
+    player: createPlayer(levelIndex, level.start),
+    timeMs: 0,
+    timeLeft: level.timeLimit,
+    score: score || 0,
+    state: 'playing', // 'playing' | 'clear' | 'over'
     clearBonus: null,
-    fog,
+    pathQueue: [],
+    seen: new Set([cellKey(level.start.x, level.start.y)]),
+    visitedDeadEnds: new Set(),
+    wisps: new Set(),
+    blasted: new Set(),
+    floats: [],
+    wardenHits: 0,
   };
-  markVisible(world);
-  return world;
 }
 
-export function viewRadius(world) {
-  return world.now < world.prismUntil ? PRISM_RADIUS : VIEW_RADIUS;
-}
-
-export function isVisible(world, x, y) {
-  if (!world.fog) return true;
-  const dx = x - world.player.x;
-  const dy = y - world.player.y;
-  return dx * dx + dy * dy <= viewRadius(world) * viewRadius(world) + 0.5;
-}
-
-export function markVisible(world) {
-  const r = viewRadius(world);
-  const size = world.layout.size;
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
-      const dx = x - world.player.x;
-      const dy = y - world.player.y;
-      if (dx * dx + dy * dy <= r * r + 0.5) world.explored.add(cellKey(x, y));
-    }
-  }
-}
-
-function closedDoorEdges(world) {
-  const edges = new Set();
-  for (const door of world.layout.doors) {
-    if (!door.open) edges.add(edgeKey(door.x1, door.y1, door.x2, door.y2));
-  }
-  return edges;
-}
-
-// One cell step, orthogonally only. Returns true when the player moved.
-export function tryStep(world, dx, dy) {
-  if (world.status !== 'playing') return false;
-  if (Math.abs(dx) + Math.abs(dy) !== 1) return false;
-  const player = world.player;
-  const nx = player.x + dx;
-  const ny = player.y + dy;
-  const size = world.layout.size;
-  if (nx < 0 || nx >= size || ny < 0 || ny >= size) {
-    world.events.push('bump');
-    return false;
-  }
-  if (world.layout.grid[ny][nx] === 1) {
-    world.events.push('bump');
-    return false;
-  }
-  const door = doorOnEdge(world, player.x, player.y, nx, ny);
-  if (door && !door.open) {
-    if (!openDoor(world, door)) return false;
-  }
-  player.x = nx;
-  player.y = ny;
-  player.facing = { dx, dy };
-  world.stats.steps += 1;
-  world.events.push('step');
-  markVisible(world);
-  afterArrive(world, nx, ny);
+// A tile the gardener may step on: open ground, an open door, or a locked
+// door when a key is in the pouch.
+export function isWalkable(world, x, y) {
+  if (!isFloorCell(world.level, x, y)) return false;
+  const door = doorAt(world.level, x, y);
+  if (door && !door.open && world.player.keys <= 0) return false;
   return true;
 }
 
-function afterArrive(world, x, y) {
+// Where every warden stands right now, from the game clock alone.
+export function wardenCells(world) {
+  return world.level.wardens.map((w) => wardenCellAt(w, world.timeMs, WARDEN_STEP_MS));
+}
+
+// One step in a direction. A locked door opens when a key is held.
+export function requestMove(world, dx, dy) {
   const player = world.player;
-  const key = cellKey(x, y);
+  if (world.state !== 'playing' || player.moving) return false;
+  if (dx === 0 && dy === 0) return false;
+  player.facing = { x: dx, y: dy };
+  const tx = player.x + dx;
+  const ty = player.y + dy;
+  if (!isWalkable(world, tx, ty)) return false;
+  const door = doorAt(world.level, tx, ty);
+  if (door && !door.open) {
+    door.open = true;
+    player.keys -= 1;
+    addFloat(world, tx, ty, 'Door opened');
+  }
+  player.tx = tx;
+  player.ty = ty;
+  player.moving = true;
+  return true;
+}
 
-  const trap = world.layout.traps.find((t) => t.x === x && t.y === y);
-  if (trap && !world.triggeredTraps.has(key)) {
-    world.triggeredTraps.add(key);
-    world.stats.trapsHit += 1;
-    hurtPlayer(player);
-    world.timeLeft = Math.max(0, world.timeLeft - TRAP_TIME_SECONDS);
-    world.events.push('trap');
-    world.floaters.push({ x, y, text: `Spikes! -1 heart -${TRAP_TIME_SECONDS}s`, color: '#f87171', t: 0 });
-    if (player.hearts <= 0) {
-      world.status = 'failed';
-      world.failReason = 'hearts';
-      world.events.push('fail');
-      return;
+// Walk a planned route, one tile at a time (click-to-walk).
+export function queuePath(world, path) {
+  world.pathQueue = (path || []).slice();
+}
+
+// A route from the player to `to`, preferring one that steps around thorn
+// traps. In a perfect maze the only route often crosses a trap, and a trap
+// is a cost (-1 heart, -5s), not a wall — so when no trap-free route
+// exists, fall back to the plain route instead of giving up.
+export function planPath(world, to, avoidTraps) {
+  const opts = {
+    keysHeld: world.player.keys,
+    openedDoors: new Set(world.level.doors.filter((d) => d.open).map((d) => cellKey(d.x, d.y))),
+    avoidTraps: !!avoidTraps,
+  };
+  const path = findPath(world.level, { x: world.player.x, y: world.player.y }, to, opts);
+  if (path !== null || !avoidTraps) return path;
+  return findPath(world.level, { x: world.player.x, y: world.player.y }, to, { ...opts, avoidTraps: false });
+}
+
+function addFloat(world, x, y, text) {
+  world.floats.push({ x, y, text, until: world.timeMs + 1400 });
+}
+
+function markSeen(world) {
+  const radius = lightRadius(world);
+  const cx = Math.round(world.player.px);
+  const cy = Math.round(world.player.py);
+  for (let y = cy - radius; y <= cy + radius; y++) {
+    for (let x = cx - radius; x <= cx + radius; x++) {
+      const d = Math.hypot(x - cx, y - cy);
+      if (d <= radius && isFloorCell(world.level, x, y)) world.seen.add(cellKey(x, y));
     }
   }
+}
 
-  const keyIndex = world.layout.keys.findIndex((k) => k.x === x && k.y === y);
-  if (keyIndex >= 0) {
-    world.layout.keys.splice(keyIndex, 1);
-    player.inv.keys += 1;
-    world.events.push('key');
-    world.floaters.push({ x, y, text: 'Crystal key!', color: '#fbbf24', t: 0 });
-  }
-
-  const shardIndex = world.layout.shards.findIndex((s) => s.x === x && s.y === y);
-  if (shardIndex >= 0) {
-    world.layout.shards.splice(shardIndex, 1);
-    world.stats.shardsGot += 1;
-    world.score += SHARD_SCORE;
-    world.timeLeft += SHARD_TIME_SECONDS;
-    world.events.push('shard');
-    world.floaters.push({ x, y, text: `+${SHARD_SCORE}  +${SHARD_TIME_SECONDS}s`, color: '#4ade80', t: 0 });
-  }
-
-  const pad = world.layout.portals.find((p) => p.x === x && p.y === y);
-  if (pad && world.now >= world.portalCooldownUntil) {
-    const twin = world.layout.portals.find((p) => p.pair === pad.pair && (p.x !== pad.x || p.y !== pad.y));
-    if (twin) {
-      player.x = twin.x;
-      player.y = twin.y;
-      player.rx = twin.x;
-      player.ry = twin.y;
-      world.walkPath = [];
-      world.portalCooldownUntil = world.now + 500;
-      world.stats.portalsUsed += 1;
-      world.events.push('portal');
-      world.floaters.push({ x: twin.x, y: twin.y, text: 'Portal!', color: '#22d3ee', t: 0 });
-      markVisible(world);
-    }
-  }
-
-  if (world.layout.exit.x === player.x && world.layout.exit.y === player.y) {
-    clearLevel(world);
+function onEnterCell(world) {
+  const player = world.player;
+  const level = world.level;
+  const x = player.x;
+  const y = player.y;
+  if (x === level.exit.x && y === level.exit.y) {
+    const timeBonus = Math.max(0, Math.ceil(world.timeLeft)) * COSTS.clearPerSecond;
+    const heartBonus = player.hearts * COSTS.clearPerHeart;
+    world.score += timeBonus + heartBonus;
+    world.clearBonus = { time: timeBonus, hearts: heartBonus, total: world.score };
+    world.state = 'clear';
     return;
   }
-
-  if (isDeadEnd(world.layout.grid, world.layout.size, player.x, player.y)) {
-    const dkey = cellKey(player.x, player.y);
-    if (!world.visitedDeadEnds.has(dkey)) {
-      world.visitedDeadEnds.add(dkey);
-      world.timeLeft = Math.max(0, world.timeLeft - DEAD_END_PENALTY_SECONDS);
-      world.events.push('deadend');
-      world.floaters.push({
-        x: player.x,
-        y: player.y,
-        text: `Dead end -${DEAD_END_PENALTY_SECONDS}s`,
-        color: '#c4b5fd',
-        t: 0,
-      });
+  const trap = trapAt(level, x, y);
+  if (trap) {
+    trap.spent = true;
+    player.hearts -= COSTS.trapHearts;
+    world.timeLeft -= COSTS.trapSeconds;
+    addFloat(world, x, y, '-1 heart  -5s');
+  }
+  const shard = shardAt(level, x, y);
+  if (shard) {
+    shard.taken = true;
+    world.score += COSTS.shardScore;
+    world.timeLeft += COSTS.shardSeconds;
+    addFloat(world, x, y, `+${COSTS.shardScore}  +${COSTS.shardSeconds}s`);
+  }
+  const key = keyAt(level, x, y);
+  if (key) {
+    key.taken = true;
+    player.keys += 1;
+    addFloat(world, x, y, '+1 key');
+  }
+  const twin = portalTwin(level, x, y);
+  if (twin && world.timeMs >= player.portalCooldownUntil) {
+    player.x = twin.x;
+    player.y = twin.y;
+    player.px = twin.x;
+    player.py = twin.y;
+    player.tx = twin.x;
+    player.ty = twin.y;
+    player.moving = false;
+    player.portalCooldownUntil = world.timeMs + PORTAL_COOLDOWN_MS;
+    addFloat(world, twin.x, twin.y, 'Mushroom ring!');
+    markSeen(world);
+    return;
+  }
+  if (isDeadEnd(level, x, y)) {
+    const k = cellKey(x, y);
+    if (!world.visitedDeadEnds.has(k)) {
+      world.visitedDeadEnds.add(k);
+      world.wisps.add(k);
+      world.timeLeft -= COSTS.deadEndSeconds;
+      addFloat(world, x, y, `-${COSTS.deadEndSeconds}s dead end`);
     }
   }
-}
-
-function clearLevel(world) {
-  const timeBonus = Math.ceil(world.timeLeft) * CLEAR_TIME_MULTIPLIER;
-  const heartBonus = world.player.hearts * CLEAR_HEART_BONUS;
-  world.clearBonus = { timeBonus, heartBonus, total: world.score + timeBonus + heartBonus };
-  world.score = world.clearBonus.total;
-  world.status = 'clear';
-  world.events.push('clear');
-}
-
-// Queue a click-to-walk path. Returns true when a path was found.
-export function queueWalk(world, tx, ty) {
-  if (world.status !== 'playing') return false;
-  if (tx < 0 || ty < 0 || tx >= world.layout.size || ty >= world.layout.size) return false;
-  if (world.layout.grid[ty][tx] === 1) return false;
-  const blockedEdges = world.player.inv.keys > 0 ? new Set() : closedDoorEdges(world);
-  const dist = bfs(world.layout.grid, world.layout.size, world.player.x, world.player.y, blockedEdges, null);
-  const targetKey = cellKey(tx, ty);
-  if (!dist.has(targetKey)) return false;
-  const path = [];
-  let key = targetKey;
-  while (key && key !== cellKey(world.player.x, world.player.y)) {
-    const [x, y] = key.split(',').map(Number);
-    path.unshift({ x, y });
-    key = dist.get(key).prev;
+  if (world.state === 'playing' && (player.hearts <= 0 || world.timeLeft <= 0)) {
+    world.timeLeft = Math.max(0, world.timeLeft);
+    world.state = 'over';
   }
-  world.walkPath = path;
-  world.heldDir = null;
-  return path.length > 0;
 }
 
-export function stepWorld(world, dtMs) {
-  if (world.status !== 'playing') return;
-  world.now += dtMs;
-  world.timeLeft -= dtMs / 1000;
+function checkWardens(world) {
+  const player = world.player;
+  if (world.state !== 'playing') return;
+  if (world.timeMs < player.invulnerableUntil) return;
+  // Only the tile the gardener stands on counts: mid-step they are already
+  // on their way out, and a warden on the tile they walk into catches them
+  // on arrival, when the step ends.
+  if (player.moving) return;
+  const here = wardenCells(world).some((c) => c.x === player.x && c.y === player.y);
+  if (!here) return;
+  player.hearts -= COSTS.wardenHearts;
+  world.timeLeft -= COSTS.wardenSeconds;
+  world.wardenHits += 1;
+  world.pathQueue = [];
+  sendHome(player, world.level.start);
+  player.invulnerableUntil = world.timeMs + INVULN_MS;
+  addFloat(world, player.x, player.y, 'Caught!  -1 heart  -5s');
+  if (player.hearts <= 0 || world.timeLeft <= 0) {
+    world.timeLeft = Math.max(0, world.timeLeft);
+    world.state = 'over';
+  }
+}
+
+// Advance the game by dt seconds: the clock, the light, the walk, the
+// wardens, and everything a tile does when it is stepped on.
+export function update(world, dt) {
+  if (world.state !== 'playing') return;
+  world.timeMs += dt * 1000;
+  world.timeLeft -= dt;
   if (world.timeLeft <= 0) {
     world.timeLeft = 0;
-    world.status = 'failed';
-    world.failReason = 'time';
-    world.events.push('fail');
+    world.state = 'over';
     return;
   }
-  world.moveAcc += dtMs;
-  while (world.moveAcc >= STEP_MS) {
-    world.moveAcc -= STEP_MS;
-    if (world.walkPath.length > 0) {
-      const next = world.walkPath[0];
-      const dx = Math.sign(next.x - world.player.x);
-      const dy = Math.sign(next.y - world.player.y);
-      world.walkPath.shift();
-      if (!tryStep(world, dx, dy)) world.walkPath = [];
-      if (world.status !== 'playing') break;
-    } else if (world.heldDir) {
-      if (!tryStep(world, world.heldDir.dx, world.heldDir.dy)) {
-        // Held into a wall: stop pushing, keep the key held for retry.
-      }
-      if (world.status !== 'playing') break;
+  markSeen(world);
+  const player = world.player;
+  if (player.moving) {
+    const arrived = stepPlayer(player, dt, 1000 / PLAYER_STEP_MS);
+    if (arrived) onEnterCell(world);
+  } else if (world.pathQueue.length > 0) {
+    const next = world.pathQueue[0];
+    if (next.x === player.x && next.y === player.y) {
+      // A mushroom ring just dropped the gardener here: skip, do not stall.
+      world.pathQueue.shift();
+    } else {
+      const dx = Math.sign(next.x - player.x);
+      const dy = Math.sign(next.y - player.y);
+      if (requestMove(world, dx, dy)) world.pathQueue.shift();
+      else world.pathQueue = [];
     }
   }
-  // Ease the drawn position toward the grid cell.
-  const player = world.player;
-  const ease = Math.min(1, dtMs / 50);
-  player.rx += (player.x - player.rx) * ease;
-  player.ry += (player.y - player.ry) * ease;
-  for (const floater of world.floaters) floater.t += dtMs;
-  world.floaters = world.floaters.filter((f) => f.t < 1400);
+  checkWardens(world);
+  world.floats = world.floats.filter((f) => f.until > world.timeMs);
 }
